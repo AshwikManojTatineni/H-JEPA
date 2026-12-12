@@ -1,0 +1,48 @@
+# FourRoomDistractors. Architecture: Table 4 and §C.1. Planner: Table 7.
+env: fourroom
+img: 224
+frameskip: 5            # a level-1 step spans 5 env steps; their actions are concatenated
+action_dim: 2
+proprio_dim: 0
+latent_dim: 192
+act_emb_dim: 64         # level-1 action embedding (not given in the paper)
+encoder: {patch: 14, width: 192, depth: 12, heads: 3, ff: 768, proj_hidden: 2048, proprio_emb: 128}
+predictor: {width: 192, depth: 4, heads: 8, ff: 1024}
+upper:
+  enc_hidden: 384
+  macro_dim: 4
+  predictor: {width: 192, depth: 4, heads: 8, ff: 1024}
+levels: 3
+stride: 2
+window: 1
+context: 3
+top_states: 4
+sigreg: {lam: 0.18, lam_lewm: 0.72, proj: 1024}
+idm: {gamma: 0.0}
+
+data:
+  train: [fourroom_train]
+  val: fourroom_val
+  probe: fourroom_probe
+  max_transitions: 1000000     # level 1 is trained on 1.0M of the collected transitions
+  probe_train: 160000
+  probe_eval: 40000
+  probe_epochs: 60
+
+train: {batch: 128, epochs: 7, lr: 5.0e-5, lr_upper: 1.0e-5, weight_decay: 1.0e-3, warmup: 0.01, clip: 1.0, workers: 8}
+
+plan:
+  budget: 210
+  commit: 2
+  iters: 90
+  patience: 10
+  beta: 0.5
+  goal_space: highest
+  macro_match: 0.0
+  upper_noise: 0.0
+  tasks: 50
+  depth:
+    flat: {lr: [0.1], horizon: [23], samples: [200]}
+    l2: {lr: [0.08, 0.1], horizon: [2, 12], samples: [100, 800]}
+    l3: {lr: [0.08, 0.1, 0.1], horizon: [2, 2, 6], samples: [50, 200, 200]}
+    l4: {lr: [0.08, 0.1, 0.1, 0.1], horizon: [2, 2, 2, 3], samples: [50, 200, 200, 400]}

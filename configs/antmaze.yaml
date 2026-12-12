@@ -1,0 +1,48 @@
+# Visual AntMaze (OGBench visual-antmaze-medium). Architecture: Table 4 and §C.1. Planner: Table 7.
+env: antmaze
+img: 64
+frameskip: 5
+action_dim: 8
+proprio_dim: 27         # joint positions without global xy, and joint velocities
+latent_dim: 384         # 256-D pixel projection + 128-D proprioception embedding
+act_emb_dim: 64
+encoder: {patch: 4, width: 192, depth: 12, heads: 3, ff: 768, proj_hidden: 2048, proprio_emb: 128}
+predictor: {width: 192, depth: 4, heads: 8, ff: 1024}
+upper:
+  enc_hidden: 384
+  macro_dim: 4
+  predictor: {width: 224, depth: 5, heads: 12, ff: 1536}
+levels: 3
+stride: 2
+window: 1
+context: 3
+top_states: 4
+sigreg: {lam: 0.09, lam_lewm: 0.09, proj: 1024}
+idm: {gamma: 0.0}
+
+data:
+  train: [visual-antmaze-medium-stitch-v0_train, visual-antmaze-medium-explore-v0_train]
+  val: visual-antmaze-medium-stitch-v0_val
+  probe: visual-antmaze-medium-explore-v0_val
+  max_transitions: null
+  probe_train: 500000
+  probe_eval: 50000
+  probe_epochs: 25
+
+train: {batch: 128, epochs: 5, lr: 5.0e-5, lr_upper: 1.0e-5, weight_decay: 1.0e-3, warmup: 0.01, clip: 1.0, workers: 10}
+
+plan:
+  budget: 350
+  commit: 2
+  iters: 90
+  patience: 10
+  beta: 0.5
+  goal_space: highest
+  macro_match: 0.0
+  upper_noise: 0.0
+  tasks: 50
+  depth:
+    flat: {lr: [0.3], horizon: [23], samples: [100]}
+    l2: {lr: [0.06, 0.1], horizon: [4, 9], samples: [25, 200]}
+    l3: {lr: [0.06, 0.1, 0.1], horizon: [4, 2, 5], samples: [100, 100, 400]}
+    l4: {lr: [0.06, 0.1, 0.1, 0.1], horizon: [3, 2, 2, 3], samples: [50, 200, 25, 50]}

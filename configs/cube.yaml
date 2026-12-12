@@ -1,0 +1,49 @@
+# OGBench Cube (single). Architecture: Table 4 and §C.1, except frames are OGBench's native
+# 64 x 64 (patch 4) instead of LeWM's 224 px re-render. Planner: Table 7.
+env: cube
+img: 64
+frameskip: 5
+action_dim: 5
+proprio_dim: 0
+latent_dim: 192
+act_emb_dim: 64
+encoder: {patch: 4, width: 192, depth: 12, heads: 3, ff: 768, proj_hidden: 2048, proprio_emb: 128}
+predictor: {width: 192, depth: 4, heads: 8, ff: 1024}
+upper:
+  enc_hidden: 384
+  macro_dim: 4
+  predictor: {width: 192, depth: 6, heads: 16, ff: 2048}
+levels: 2
+stride: 2
+window: 1
+context: 3
+top_states: 4
+sigreg: {lam: 0.09, lam_lewm: 0.09, proj: 1024}
+idm: {gamma: 0.0}
+
+data:
+  train: [visual-cube-single-play-v0_train]
+  val: visual-cube-single-play-v0_val
+  probe: visual-cube-single-play-v0_val
+  max_transitions: null
+  probe_train: 250000
+  probe_eval: 40000
+  probe_epochs: 25
+
+train: {batch: 128, epochs: 8, lr: 5.0e-5, lr_upper: 1.0e-5, weight_decay: 1.0e-3, warmup: 0.01, clip: 1.0, workers: 10}
+
+plan:
+  budget: 30
+  commit: 2
+  iters: 90
+  patience: 10
+  beta: 0.5
+  goal_space: own
+  macro_match: 0.2        # pooled level-1 actions matched to the first level-2 macro-action
+  upper_noise: 0.01
+  tasks: 50
+  depth:
+    flat: {lr: [0.05], horizon: [4], samples: [800]}
+    l2: {lr: [0.1, 0.075], horizon: [2, 2], samples: [400, 100]}
+    l3: {lr: [0.1, 0.075, 0.075], horizon: [2, 2, 1], samples: [25, 800, 800]}
+    l4: {lr: [0.1, 0.075, 0.075, 0.075], horizon: [2, 2, 1, 1], samples: [200, 50, 800, 800]}

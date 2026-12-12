@@ -1,0 +1,7 @@
+*.sif
+logs/
+data/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
