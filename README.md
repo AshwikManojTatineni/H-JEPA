@@ -93,7 +93,14 @@ their own `eval.py` on their weights instead, inside the same container:
 ./official.sh install fourroom ant cube  # or several environments at once
 ./official.sh eval fourroom              # one GPU job per seed (42, 43, 44): all 7 models, Figure 6
 ./official.sh summary                    # mean ± SE of what has finished, next to the paper's numbers
+./official.sh video fourroom 4           # one GPU job: the first 4 tasks as videos (LeWM and H-JEPA 3)
 ```
+
+`official.sh video` runs their `eval.py` unchanged on a few tasks and saves what the simulator renders
+(the MuJoCo ant or arm for `antmaze` and `cube`) beside the goal image, one
+`logs/official/videos/<env>_<model>_s<seed>/task_<i>_<success|fail>.mp4` per task. `MODELS` and
+`SEEDS` pick other checkpoints; its planning results go to a scratch `eval_video_*` folder, so the
+tables are not affected.
 
 `SEEDS=42` evaluates one seed; `MODELS="lewm hjepa_l3"` a subset; `LADDER=1` adds the cost ladder
 (Tables 1 and 9). AntMaze evals are long (up to about 4 h each), so it gets one job per model and

@@ -16,6 +16,7 @@
 # Usage (normally through ./official.sh eval): sbatch official_eval.slurm <env> <seed> [models...]
 #   models default to all seven: lewm hjepa_l2 hjepa_l3 hjepa_l4 hwm_l2 hwm_l3 hwm_l4
 #   LADDER=1 also runs the cost ladder (Tables 1 and 9) for the H-JEPA models.
+#   VIDEO_TASKS=N records the first N tasks per model as videos instead (logs/official/videos/).
 # Same commands as their scripts/eval_depth.sh and eval_cost_ladder.sh: model and planner seed
 # paired, results in <ckpt dir>/eval_<planner>/metrics.yaml. A finished eval is skipped, and an
 # interrupted one resumes from its last finished chunk of tasks, so resubmitting is safe.
@@ -44,7 +45,7 @@ trap 'kill $GPU_LOG 2>/dev/null || true; rm -rf "$NODE_TMP"' EXIT
 
 status=0
 apptainer exec --nv --containall \
-  --env PYTHONUNBUFFERED=1 --env ENV="$ENV" --env SEED="$SEED" --env MODELS="$MODELS" --env LADDER="${LADDER:-0}" \
+  --env PYTHONUNBUFFERED=1 --env ENV="$ENV" --env SEED="$SEED" --env MODELS="$MODELS" --env LADDER="${LADDER:-0}" --env VIDEO_TASKS="${VIDEO_TASKS:-0}" \
   -B "$OFF:/workspace/official:rw" -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" -B "$NODE_TMP:/tmp:rw" \
   "$SIF_IMAGE" bash -c '
 set -uo pipefail
@@ -53,6 +54,19 @@ export PATH=$O/venv/bin:$PATH HOME=$O/userhome HJEPA_HOME=$O/home HF_HUB_OFFLINE
 export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl
 cd $O/repo/h_jepa
 python -c "import torch; print(\"torch\", torch.__version__, \"cuda\", torch.cuda.is_available(), torch.cuda.get_device_name(0))" || exit 1
+
+if [ "$VIDEO_TASKS" -gt 0 ]; then  # record episodes as videos, no evaluation
+  python -c "import imageio_ffmpeg" 2>/dev/null || \
+    UV_CACHE_DIR=$O/uv-cache $O/tools/bin/uv pip install -q --python $O/venv/bin/python imageio-ffmpeg || true
+  failed=""
+  for model in $MODELS; do
+    echo "== video: $model seed $SEED, first $VIDEO_TASKS tasks ($(date +%H:%M))"
+    python /workspace/run/scripts/official_video.py --env "$ENV" --model "$model" --seed "$SEED" \
+      --tasks "$VIDEO_TASKS" --out /workspace/run/logs/official/videos || failed="$failed $model"
+  done
+  [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; }
+  exit 0
+fi
 
 failed=""
 for model in $MODELS; do
