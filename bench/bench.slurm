@@ -31,7 +31,7 @@ NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hjepa-bench-$SLURM_JOB_ID"
 mkdir -p "$NODE_TMP" "$BENCH/results" "${SLURM_SUBMIT_DIR}/logs/bench"
 export APPTAINER_TMPDIR="$NODE_TMP"
 trap 'rm -rf "$NODE_TMP"' EXIT
-NV=""; [ -n "${CUDA_VISIBLE_DEVICES:-}" ] && NV="--nv"
+NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv"  # MuJoCo renders through EGL, which comes with the GPU driver
 
 apptainer exec $NV --containall \
   --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env TASKSET="${TASKSET:-cube_pose_v1}" \

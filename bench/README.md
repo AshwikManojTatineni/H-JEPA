@@ -52,13 +52,14 @@ The benchmark needs the authors' environment and the Cube checkpoints from
 
 | Command | What it does | Job | Time (estimate) |
 |---|---|---|---|
-| `./bench.sh tasks` | generate the 150 tasks and a preview image | CPU | ~10 min |
-| `./bench.sh oracle` | scripted expert on all tasks | CPU | ~15 min |
-| `./bench.sh random` | random actions on all tasks | CPU | ~30 min |
+| `./bench.sh tasks` | generate the 150 tasks and a preview image | GPU | ~10 min |
+| `./bench.sh oracle` | scripted expert on all tasks | GPU | ~15 min |
+| `./bench.sh random` | random actions on all tasks | GPU | ~30 min |
 | `./bench.sh jepa` | LeWM and H-JEPA 3-level, seeds 42/43/44, plus 4 videos per model for seed 42 | 3 GPU jobs | ~2–6 h each |
 | `./bench.sh summary` | table per method and band, written to `logs/bench/summary.md` | login node | seconds |
 
-`AFTER=<job id>` queues a job behind another one, for example the task generation.
+Every benchmark job gets a GPU, even the short ones: MuJoCo renders through EGL, which comes with
+the GPU driver. `AFTER=<job id>` queues a job behind another one, for example the task generation.
 
 Outputs:
 - Results: `/scratch/$USER/hjepa_work/bench/results/cube_pose_v1/<method>/`.

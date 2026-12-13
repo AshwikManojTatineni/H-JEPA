@@ -34,7 +34,7 @@ NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hjepa-vla-$SLURM_JOB_ID"
 mkdir -p "$NODE_TMP" "$WORK/openpi/userhome" "$WORK/data" "$WORK/bench/results" "${SLURM_SUBMIT_DIR}/logs/bench"
 export APPTAINER_TMPDIR="$NODE_TMP"
 trap 'rm -rf "$NODE_TMP"' EXIT
-NV=""; [ -n "${CUDA_VISIBLE_DEVICES:-}" ] && NV="--nv" && nvidia-smi --query-gpu=name,memory.total --format=csv
+NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name,memory.total --format=csv
 
 # Paths inside the container must stay the same across jobs: each venv links to its interpreter there.
 apptainer exec $NV --containall \
