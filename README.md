@@ -80,6 +80,28 @@ report. One run alone: `./train.sh train fourroom hjepa 3 42` (submitting it aga
 runs `torchrun` on 4 GPUs; SIGReg all-reduces its characteristic functions, so the loss is the same
 however the batch is split (the paper's Table 11; checked in `tests/`).
 
+## The authors' released checkpoints
+
+Everything above trains this reimplementation from scratch. The authors also published their code
+([kevinghst/H-JEPA](https://github.com/kevinghst/H-JEPA)) and 84 trained checkpoints
+([jepa-world-models/h-jepa](https://huggingface.co/jepa-world-models/h-jepa)), both MIT. Their
+checkpoints do not load into this code (different modules and file format), so `official.sh` runs
+their own `eval.py` on their weights instead, inside the same container:
+
+```bash
+./official.sh install fourroom           # once, CPU: their code (pinned), Python 3.11 + torch 2.7.1, weights, tasks
+./official.sh install fourroom ant cube  # or several environments at once
+./official.sh eval fourroom              # one GPU job per seed (42, 43, 44): all 7 models, Figure 6
+./official.sh summary                    # mean ± SE of what has finished, next to the paper's numbers
+```
+
+`SEEDS=42` evaluates one seed; `MODELS="lewm hjepa_l3"` a subset; `LADDER=1` adds the cost ladder
+(Tables 1 and 9). AntMaze evals are long (up to about 4 h each), so it gets one job per model and
+seed. A finished eval is skipped and an interrupted one resumes, so resubmitting is safe. Results stay
+beside each checkpoint in `/scratch/$USER/hjepa_work/official/home/ckpts/<env>/<env>_<model>/seed<seed>/eval_<planner>/metrics.yaml`,
+and every job rewrites `logs/official/summary.md`. Their FourRoom tasks and data generator differ
+from the ones in `hjepa/envs/fourroom.py`, so compare each codebase with the paper, not with each other.
+
 ## Cluster resources
 
 | Job | Request |
@@ -89,6 +111,8 @@ however the batch is split (the paper's Table 11; checked in `tests/`).
 | training + evaluation | 1 GPU (any type), 10 cores, 64 GB RAM; cap 12 h FourRoom, 24 h AntMaze, 8 h Cube (`TRAIN_TIME`) |
 | `train.sh eval` alone | 1 GPU (any type), 10 cores, 64 GB RAM, 12 h cap (`EVAL_TIME`) |
 | report | CPU only: 4 cores, 16 GB RAM, 30 min |
+| `official.sh install` | CPU only: 8 cores, 32 GB RAM, 3 h cap |
+| `official.sh eval` | 1 GPU (any type), 10 cores, 64 GB RAM; cap from the authors' per-eval limits (about 9 h FourRoom, 5 h Cube, 4.5 h per AntMaze model) |
 
 Account `torch_pr_742_tandon_advanced`, as in `ncr_robot`. Each GPU job logs utilisation to
 `logs/gpu_<job>.csv` and prints its mean at the end. Planning runs many small sequential kernels, so
