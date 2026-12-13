@@ -26,9 +26,10 @@ p.add_argument("--model", required=True, help="lewm | hjepa_l2..4 | hwm_l2..4")
 p.add_argument("--seed", type=int, default=42)
 p.add_argument("--tasks", type=int, default=4, help="first N of the 50 evaluation tasks")
 p.add_argument("--out", required=True)
-p.add_argument("--fps", type=int, default=10)
+p.add_argument("--fps", type=int, default=None, help="default 5 for cube (30-step episodes), else 10")
 p.add_argument("--after", type=int, default=10, help="frames kept after the goal is reached")
 a = p.parse_args()
+a.fps = a.fps or (5 if a.env == "cube" else 10)
 
 plan = "flat" if a.model == "lewm" else "l" + a.model.rsplit("_l", 1)[1]
 run = os.path.join(os.environ["HJEPA_HOME"], "ckpts", a.env, f"{a.env}_{a.model}", f"seed{a.seed}")

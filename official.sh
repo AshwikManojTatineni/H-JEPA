@@ -13,12 +13,13 @@
 #
 # env = fourroom | antmaze (ant) | cube | pusht
 # Environment overrides: SEEDS="42 43 44"  MODELS="lewm hjepa_l2 ..."  LADDER=1 (adds Tables 1/9)
-#   TIME=hh:mm:ss (per job)
+#   TIME=hh:mm:ss (per job)  AFTER=<job id> (eval/video wait for that job, e.g. the install, to succeed)
 # Jobs: one per seed (FourRoom, Cube, Push-T); one per seed and model on AntMaze, whose evals are long.
 
 set -euo pipefail
 mkdir -p logs
 SUBMIT=(sbatch --job-name="hjepa_${USER}" --mail-user="${USER}@nyu.edu" --parsable)
+[ -n "${AFTER:-}" ] && SUBMIT+=(--dependency="afterok:$AFTER")  # AFTER=<job id>: start once it succeeds
 ALL_MODELS="lewm hjepa_l2 hjepa_l3 hjepa_l4 hwm_l2 hwm_l3 hwm_l4"
 
 envname() {
@@ -52,6 +53,7 @@ case "${1:-}" in
     for e in "${@:-fourroom}"; do envs="$envs $(envname "$e")"; done
     ID=$("${SUBMIT[@]}" official_install.slurm $envs)
     echo "Submitted official setup ${ID%%;*} for:$envs; follow it with: tail -F logs/official_install_${ID%%;*}.out"
+    echo "To queue work behind it: AFTER=${ID%%;*} ./official.sh eval|video <env>"
     ;;
   eval)
     env=$(envname "${2:-fourroom}")
