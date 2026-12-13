@@ -109,6 +109,13 @@ beside each checkpoint in `/scratch/$USER/hjepa_work/official/home/ckpts/<env>/<
 and every job rewrites `logs/official/summary.md`. Their FourRoom tasks and data generator differ
 from the ones in `hjepa/envs/fourroom.py`, so compare each codebase with the paper, not with each other.
 
+## Cube pose benchmark
+
+`./bench.sh` places the cube at chosen start and goal poses across the table: 150 tasks in three
+distance bands. It scores every method on the same tasks with the same success test: the released
+H-JEPA and LeWM checkpoints, a scripted expert, and, as they are added, fine-tuned VLAs (π0.5,
+ABot-M0), an ABot-AgentOS-style agent and offline RL. See [bench/README.md](bench/README.md).
+
 ## Cluster resources
 
 | Job | Request |

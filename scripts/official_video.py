@@ -28,15 +28,18 @@ p.add_argument("--tasks", type=int, default=4, help="first N of the 50 evaluatio
 p.add_argument("--out", required=True)
 p.add_argument("--fps", type=int, default=None, help="default 5 for cube (30-step episodes), else 10")
 p.add_argument("--after", type=int, default=10, help="frames kept after the goal is reached")
+p.add_argument("--tag", default="", help="suffix for the output folders, e.g. pose (cube pose benchmark)")
+p.add_argument("overrides", nargs="*", help="extra eval.py overrides, e.g. load_eval_trajs_path=... eval.eval_budget=100")
 a = p.parse_args()
 a.fps = a.fps or (5 if a.env == "cube" else 10)
 
 plan = "flat" if a.model == "lewm" else "l" + a.model.rsplit("_l", 1)[1]
 run = os.path.join(os.environ["HJEPA_HOME"], "ckpts", a.env, f"{a.env}_{a.model}", f"seed{a.seed}")
 ckpt = os.path.join(run, f"{a.env}_{a.model}_object.ckpt")
-scratch = os.path.join(run, f"eval_video_{plan}")
+tag = f"_{a.tag}" if a.tag else ""
+scratch = os.path.join(run, f"eval_video{tag}_{plan}")
 shutil.rmtree(scratch, ignore_errors=True)  # finished chunks are skipped, so start clean
-out = os.path.join(a.out, f"{a.env}_{a.model}_s{a.seed}")
+out = os.path.join(a.out, f"{a.env}{tag}_{a.model}_s{a.seed}")
 os.makedirs(out, exist_ok=True)
 
 sys.path[0] = os.getcwd()  # their h_jepa/ modules, not this scripts/ folder
@@ -149,6 +152,6 @@ swm_world.World.step = step
 swm_world.World.close = close
 
 sys.argv = ["eval.py", f"--config-name={a.env}_{plan}", f"seed={a.seed}", f"policy={ckpt}",
-            f"output.dir={scratch}", f"eval.num_eval={a.tasks}"]
+            f"output.dir={scratch}", f"eval.num_eval={a.tasks}", *a.overrides]
 runpy.run_path(os.path.abspath("eval.py"), run_name="__main__")
 print(f"videos in {out}")
