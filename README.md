@@ -3,7 +3,7 @@
 A PyTorch reimplementation of *H-JEPA: End-to-End Learning of Hierarchical World Models for Visual
 Planning* (Zhang, Terver, Rabbat, LeCun, Balestriero; arXiv:2610.06805), set up to run on NYU's Torch
 cluster the same way as `ncr_robot`: an NGC container converted to a SIF on scratch, `install.sh`
-for one-time setup, and `train.sh` submitting chained Slurm jobs (train, then evaluate, then a
+for one-time setup, and `train.sh` submitting chained Slurm jobs (train and evaluate, then a
 CPU job for the tables and figures).
 
 ## What the paper does
@@ -49,14 +49,14 @@ ssh <netid>@login.torch.hpc.nyu.edu
 cd ~/H-JEPA                  # this folder, cloned or copied to Torch
 ./install.sh                 # once: PyTorch container + venv + FourRoom data to /scratch/$USER/hjepa_work
 ./install.sh antmaze cube    # also download and convert the OGBench datasets (tens of GB)
-./train.sh smoke             # ~15 min: a tiny 2-level run, 3 planning tasks and a small probe
+./train.sh smoke             # ~2 min: a tiny 2-level run, 3 planning tasks and a small probe
 ./train.sh fourroom          # the depth comparison: LeWM, H-JEPA 2-4 levels, HWM 2-4 levels, 3 seeds
 ./train.sh antmaze           # the same for Visual AntMaze (and ./train.sh cube)
 ```
 
-`./train.sh <env>` submits one training job per model and seed (7 models x 3 seeds = 21), one
-evaluation job after each (planning on 50 tasks, the cost-space ablation, probes), and a CPU job
-that writes the tables and figures once every evaluation has finished. Everything lands in one folder:
+`./train.sh <env>` submits one GPU job per model and seed (7 models x 3 seeds = 21). Each job trains,
+then evaluates the run (planning on 50 tasks, the cost-space ablation, probes). A CPU job writes the
+tables and figures once every GPU job has finished. Everything lands in one folder:
 
 ```
 logs/results/<date>_<env>/
@@ -73,8 +73,9 @@ logs/results/<date>_<env>/
 
 Copy it to your laptop with `scp -r <netid>@login.torch.hpc.nyu.edu:H-JEPA/logs/results/<folder> .`
 
-Smaller runs: `MODELS="lewm:1 hjepa:3" SEEDS=42 ./train.sh antmaze`. One run alone:
-`./train.sh train fourroom hjepa 3 42` (submitting it again resumes from its `last.pt`), then
+Smaller runs: `MODELS="lewm:1 hjepa:2 hjepa:3" SEEDS=42 ./train.sh fourroom` is 3 GPU jobs and the
+report. One run alone: `./train.sh train fourroom hjepa 3 42` (submitting it again resumes from its
+`last.pt`; `EVAL=0` skips the evaluation). To evaluate a run again:
 `./train.sh eval logs/runs/fourroom_hjepa_L3_s42`. Multi-GPU: `GPUS=4 ./train.sh train ...`
 runs `torchrun` on 4 GPUs; SIGReg all-reduces its characteristic functions, so the loss is the same
 however the batch is split (the paper's Table 11; checked in `tests/`).
@@ -85,14 +86,14 @@ however the batch is split (the paper's Table 11; checked in `tests/`).
 | --- | --- |
 | `install.sh` | CPU only: 10 cores, 64 GB RAM, 4 h cap |
 | `train.sh smoke` | 1 GPU (any type), 10 cores, 64 GB RAM, 1 h cap |
-| training | 1 GPU (any type), 10 cores, 64 GB RAM; cap 12 h FourRoom, 24 h AntMaze, 8 h Cube (`TRAIN_TIME`) |
-| evaluation | 1 GPU (any type), 10 cores, 64 GB RAM, 12 h cap (`EVAL_TIME`) |
+| training + evaluation | 1 GPU (any type), 10 cores, 64 GB RAM; cap 12 h FourRoom, 24 h AntMaze, 8 h Cube (`TRAIN_TIME`) |
+| `train.sh eval` alone | 1 GPU (any type), 10 cores, 64 GB RAM, 12 h cap (`EVAL_TIME`) |
 | report | CPU only: 4 cores, 16 GB RAM, 30 min |
 
 Account `torch_pr_742_tandon_advanced`, as in `ncr_robot`. Each GPU job logs utilisation to
 `logs/gpu_<job>.csv` and prints its mean at the end. Planning runs many small sequential kernels, so
-evaluation jobs keep the GPU less busy than training; if Torch flags them for low utilisation, raise
-the planner's sample counts or run fewer evaluations at once.
+the evaluation part of each job keeps the GPU less busy than training; if Torch flags it for low
+utilisation, raise the planner's sample counts.
 
 ## What matches the paper, and what differs
 

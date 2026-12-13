@@ -14,6 +14,7 @@
 
 # Usage (normally through ./train.sh):
 #   sbatch train.slurm train <env> <model> <levels> <seed> <run_dir> [extra train.py args]
+#     (then evaluates the run in the same job: probe, planning, cost ablation; EVAL=0 skips it)
 #   sbatch train.slurm eval  <run_dir> [extra evaluate.py args]
 #   sbatch train.slurm smoke [env]
 # GPUS=4 runs train.py under torchrun on 4 GPUs (request them with --gres=gpu:4).
@@ -30,6 +31,7 @@ SIF_IMAGE="$WORK/pytorch_${HJEPA_IMAGE_TAG:-25.01-py3}.sif"
 export APPTAINERENV_MODE="$MODE"
 export APPTAINERENV_ARGS="$*"
 export APPTAINERENV_GPUS="${GPUS:-1}"
+export APPTAINERENV_EVAL="${EVAL:-1}"
 export APPTAINERENV_HJEPA_DATA=/workspace/work/data
 export APPTAINERENV_PYTHONUNBUFFERED=1
 export APPTAINERENV_MUJOCO_GL=egl
@@ -68,6 +70,9 @@ case "$MODE" in
   train)
     env=$1 model=$2 levels=$3 seed=$4 run=$5; shift 5
     train --env "$env" --model "$model" --levels "$levels" --seed "$seed" --out "$run" "$@"
+    if [ "$EVAL" = 1 ]; then
+      python scripts/evaluate.py --run "$run" --probe --plan --ablate
+    fi
     ;;
   eval)
     run=$1; shift
