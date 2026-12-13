@@ -114,7 +114,7 @@ from the ones in `hjepa/envs/fourroom.py`, so compare each codebase with the pap
 `./bench.sh` places the cube at chosen start and goal poses across the table: 150 tasks in three
 distance bands. It scores every method on the same tasks with the same success test: the released
 H-JEPA and LeWM checkpoints, a scripted expert, and, as they are added, fine-tuned VLAs (π0.5,
-ABot-M0), an ABot-AgentOS-style agent and offline RL. See [bench/README.md](bench/README.md).
+ABot-M0), an ABot-AgentOS-style agent and offline RL. π0.5 is fine-tuned and scored with `./vla.sh`. See [bench/README.md](bench/README.md).
 
 ## Cluster resources
 

@@ -62,8 +62,14 @@ def mean_se(xs):
 counts = {b: bands.count(b) for b in order}
 head = ["Method", "seeds", "all"] + [f"{b} ({counts[b]})" for b in order]
 lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+def label(method):
+    if method.startswith("pi05_"):
+        return f"π0.5 fine-tuned ({method[5:]})"
+    return NAMES.get(method, method)
+
+
 for method, rs in sorted(runs.items(), key=lambda kv: list(NAMES).index(kv[0]) if kv[0] in NAMES else 99):
-    row = [NAMES.get(method, method), str(len(rs)), mean_se([100 * sum(s) / len(s) for s, _ in rs])]
+    row = [label(method), str(len(rs)), mean_se([100 * sum(s) / len(s) for s, _ in rs])]
     for b in order:
         idx = [i for i, x in enumerate(bands) if x == b]
         row.append(mean_se([100 * sum(s[i] for i in idx) / len(idx) for s, _ in rs]))

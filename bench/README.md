@@ -35,7 +35,7 @@ Cube training split that H-JEPA used, with goals relabelled from later frames of
 | Scripted expert | OGBench's data-collection policy; reads the true poses | none (upper reference) | ready: `./bench.sh oracle` |
 | Random actions | uniform actions | none (floor) | ready: `./bench.sh random` |
 | LeWM, H-JEPA 3-level | authors' released checkpoints, gradient planning | none (already trained on this data) | ready: `./bench.sh jepa` |
-| π0.5 (openpi) | general-purpose VLA, goal image as a second camera | fine-tune on Cube | to do |
+| π0.5 (openpi) | general-purpose VLA, goal image as a second camera | fine-tune on Cube | ready: `./vla.sh` (below) |
 | ABot-M0 | ABot's arm VLA (amap-cvlab/ABot-Manipulation) | fine-tune on Cube | to do |
 | ABot-AgentOS-style agent | Qwen3-VL planner + ABot-M0 skill + image-based verifier with retries | uses the fine-tuned ABot-M0 | to do |
 | HIQL / GCIQL | offline goal-conditioned RL from pixels (OGBench) | train on Cube | to do |
@@ -65,3 +65,43 @@ Outputs:
 - Rollout videos (scripted expert, random and any harness policy):
   `logs/bench/videos/<method>/task_<i>_<success|fail>.mp4`, camera view on the left and the goal on the right.
 - H-JEPA and LeWM videos: `logs/bench/videos/cube_pose_<model>_s42/task_<i>_<success|fail>.mp4`.
+
+## π0.5 (openpi)
+
+π0.5 runs through [openpi](https://github.com/Physical-Intelligence/openpi) (Apache-2.0), pinned at
+commit `215abfb`, in its own environment. The benchmark harness runs in the authors' environment
+and queries the model through openpi's websocket policy server, which is how openpi runs its own
+LIBERO evaluation.
+
+**Data** (`convert_lerobot.py`):
+- **Source:** the same 9,800 training episodes H-JEPA used, from LeWM's `cube_single_expert.h5`
+  (10,000 episodes of 200 steps). The 200 validation episodes are never read.
+- **One training episode per move:** each episode is a series of moves by the scripted expert, and
+  `privileged_target_block_pos` says where the cube is going. Each move becomes one LeRobot episode.
+- **Goal image:** the first frame where the cube rests within 4 cm of the target, the gripper has
+  opened and the hand has lifted 6 cm or more. That matches the benchmark's goal images.
+- **What is kept:** the move's frames before the goal frame, each with the camera image, the goal
+  image, the state, the executed 5-D action and one fixed prompt. The expert's retreat after
+  placing is dropped, as are moves that never reach their target.
+- **State:** end-effector position, yaw and gripper closure, the usual VLA proprioception. It does
+  not include the cube or goal pose. H-JEPA plans from images alone.
+
+**Model** (`vla/pi05_cube.py`):
+- **Starting point:** openpi's `pi05_libero` recipe, initialised from the π0.5 base weights.
+- **Inputs:** the camera image goes in the base-camera slot, the goal image in the wrist slot, and
+  the third slot is masked.
+- **Actions:** chunks of 10 actions; the first 5 are executed before asking again.
+- **Training:** 20,000 steps at batch size 64, cosine learning rate with a 5e-5 peak, and EMA of
+  the weights.
+
+| Command | What it does | Job | Time (estimate) |
+|---|---|---|---|
+| `./vla.sh setup` | openpi env, Cube training data (46 GB download, unpacked; archive deleted after), π0.5 base weights | CPU | 3–5 h |
+| `./vla.sh convert` | LeRobot dataset (~55 GB) and normalisation stats; report in `logs/bench/lerobot_report.json` | CPU | 6–12 h |
+| `./vla.sh smoke` | the whole pipeline with openpi's tiny dummy model: 50 training steps, then serving and 3 tasks | GPU | ~15 min |
+| `./vla.sh train [exp]` | full fine-tune (more than 70 GB of GPU memory; H200 by default, `GPU=...` to change) | GPU | ~8–12 h, resumes after requeue |
+| `./vla.sh eval [exp] [step]` | serve the latest (or given) checkpoint and run all 150 tasks plus 4 videos | GPU | ~1–3 h |
+
+`./vla.sh all` queues all five jobs, each starting when the previous one succeeds. `EPISODES=2000`
+converts fewer episodes for a faster first run. Results go into the same table as the other methods
+(`./bench.sh summary`); videos go to `logs/bench/videos/pi05_<exp>/`.
