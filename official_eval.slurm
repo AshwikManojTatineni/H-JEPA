@@ -28,7 +28,8 @@ MODELS="${*:-lewm hjepa_l2 hjepa_l3 hjepa_l4 hwm_l2 hwm_l3 hwm_l4}"
 WORK="/scratch/$USER/hjepa_work"
 OFF="$WORK/official"
 SIF_IMAGE="$WORK/pytorch_${HJEPA_IMAGE_TAG:-25.01-py3}.sif"
-[ -x "$OFF/venv/bin/python" ] || { echo "Missing $OFF/venv; run ./official.sh install $ENV first." >&2; exit 1; }
+# venv/bin/python links to the interpreter's path inside the container, so check pyvenv.cfg instead.
+[ -f "$OFF/venv/pyvenv.cfg" ] || { echo "Missing $OFF/venv; run ./official.sh install $ENV first." >&2; exit 1; }
 [ -d "$OFF/home/ckpts/$ENV" ] || { echo "No $ENV checkpoints; run ./official.sh install $ENV first." >&2; exit 1; }
 
 NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hjepa-official-$SLURM_JOB_ID"
