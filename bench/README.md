@@ -100,7 +100,7 @@ LIBERO evaluation.
 | `./vla.sh setup` | openpi env, Cube training data (46 GB download, unpacked; archive deleted after), π0.5 base weights | CPU | 3–5 h |
 | `./vla.sh convert` | LeRobot dataset (~55 GB) and normalisation stats; report in `logs/bench/lerobot_report.json` | CPU | 6–12 h |
 | `./vla.sh smoke` | the whole pipeline with openpi's tiny dummy model: 50 training steps, then serving and 3 tasks | GPU | ~15 min |
-| `./vla.sh train [exp]` | full fine-tune (more than 70 GB of GPU memory; H200 by default, `GPU=...` to change) | GPU | ~8–12 h, resumes after requeue |
+| `./vla.sh train [exp]` | full fine-tune (more than 70 GB of GPU memory; H200 by default, `GPU=...` to change; 192 GB of RAM, `TRAIN_MEM=...`, because each checkpoint save copies about 50 GB into RAM) | GPU | ~2.5 s per step at batch 64 on an H200 (about 7 h for 10k steps), resumes after requeue |
 | `./vla.sh eval [exp] [step]` | serve the latest (or given) checkpoint and run all 150 tasks plus 4 videos | GPU | ~1–3 h |
 
 `./vla.sh all` queues all five jobs, each starting when the previous one succeeds. `EPISODES=2000`
