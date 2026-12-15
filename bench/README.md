@@ -143,12 +143,14 @@ scored on the same tasks.
 
 | Command | What it does | Job | Time (estimate) |
 |---|---|---|---|
-| `./iiwa.sh data` | robot model, babbling (~62 GB h5), both task sets, scripted pusher and random on both | GPU | 6–10 h |
-| `./iiwa.sh train [models]` | one job per model and seed (`SEEDS="42 43 44"`, default models `lewm hjepa_l3`); 64 GB of RAM, `MEM=...` | GPU | up to 48 h; resubmitting resumes from the last checkpoint |
-| `./iiwa.sh eval [models]` | one job per seed and task set: their planner, plus 4 videos for seed 42 | GPU | 5–7 h |
-| `./iiwa.sh pi05 convert` | hindsight-goal LeRobot dataset and normalisation stats (needs `./vla.sh setup` done once) | CPU | 6–12 h |
-| `./iiwa.sh pi05 smoke` / `train [exp]` / `eval [exp] [step]` | as for Cube; eval runs both task sets | GPU | as for Cube |
-| `./iiwa.sh all` | everything above in order, each job waiting for the ones it needs | | |
+| `./iiwa.sh data` | robot model, babbling (~62 GB h5), both task sets, scripted pusher and random on both | GPU | limit 5 h |
+| `./iiwa.sh train [models]` | one job per model and seed (seed 42 by default, `SEEDS="42 43 44"` for more; models `lewm hjepa_l3`); 64 GB of RAM, `MEM=...` | GPU | limit 12 h; resubmitting resumes from the last checkpoint |
+| `./iiwa.sh eval [models]` | one job per seed, both task sets: their planner, plus 4 videos per set for seed 42 | GPU | limit 5 h (the Cube eval took 2–3 h) |
+| `./iiwa.sh pi05 convert` | hindsight-goal LeRobot dataset and normalisation stats (needs `./vla.sh setup` done once) | CPU | limit 12 h |
+| `./iiwa.sh pi05 train [exp]` | 10,000 steps by default (`STEPS=...`), H200 | GPU | limit 7 h (10k steps took ~4 h on Cube) |
+| `./iiwa.sh pi05 eval [exp] [step]` | one job, both task sets | GPU | limit 4 h |
+| `./iiwa.sh pi05 smoke` | optional pipeline check with the tiny dummy model | GPU | ~15 min |
+| `./iiwa.sh all` | 7 jobs: data, 2 trainings, 1 eval, and π0.5 convert, train, eval, each waiting for the ones it needs | | |
 | `./iiwa.sh summary` | `logs/iiwa/iiwa_pose_v1_summary.md` and `logs/iiwa/iiwa_offset_v1_summary.md` | login node | seconds |
 
 Videos: `logs/iiwa/videos/<task set>/<method>/` (harness and π0.5) and

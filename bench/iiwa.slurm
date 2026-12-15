@@ -16,7 +16,7 @@
 # mode renders with MuJoCo through EGL, so every job gets a GPU:
 #   sbatch bench/iiwa.slurm data                      # robot model, babbling, task sets, oracle + random
 #   sbatch bench/iiwa.slurm train <model> <seed>      # main_hjepa.py --config-name iiwa_<model> (resumes)
-#   sbatch bench/iiwa.slurm eval <taskset> <seed> <models...>   # their eval.py on a task set
+#   sbatch bench/iiwa.slurm eval <seed> <models...>  # their eval.py on both task sets (TASKSETS=...)
 #   sbatch bench/iiwa.slurm rollout <taskset> <policy> [name]   # bench/harness.py with any policy
 # Data: $HJEPA_HOME/iiwa_push_babble_{train,val}.h5 (HJEPA_HOME = official/home). Checkpoints:
 # $HJEPA_HOME/ckpts/iiwa/iiwa_<model>/seed<seed>/. Tasks and results: /scratch/$USER/hjepa_work/bench/.
@@ -41,7 +41,7 @@ apptainer exec $NV --containall \
   --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env COMMIT="$MENAGERIE_COMMIT" \
   --env EPISODES="${EPISODES:-10000}" --env VAL="${VAL:-200}" --env PER_BAND="${PER_BAND:-50}" \
   --env N_OFFSET="${N_OFFSET:-150}" --env VIDEOS="${VIDEOS:-4}" --env CPUS="${SLURM_CPUS_PER_TASK:-8}" \
-  --env POLICY_KWARGS="${POLICY_KWARGS:-}" \
+  --env POLICY_KWARGS="${POLICY_KWARGS:-}" --env TASKSETS="${TASKSETS:-iiwa_pose_v1 iiwa_offset_v1}" \
   -B "$OFF:/workspace/official:rw" -B "$BENCH:/workspace/bench:rw" \
   -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" -B "$NODE_TMP:/tmp:rw" \
   "$SIF_IMAGE" bash -c '
@@ -103,18 +103,20 @@ train)
   python main_hjepa.py --config-name "iiwa_$model" seed="$seed" num_workers=$(( CPUS > 2 ? CPUS - 2 : 1 )) || exit 1
   ls -la $HJEPA_HOME/ckpts/iiwa/iiwa_$model/seed$seed/ ;;
 eval)
-  ts=${1:?taskset}; seed=${2:?seed}; shift 2
-  n=$(ntasks $ts); bud=$(budget $ts); failed=""
+  seed=${1:?seed}; shift
+  failed=""
+  for ts in $TASKSETS; do
+  n=$(ntasks $ts); bud=$(budget $ts)
   for model in ${*:-lewm hjepa_l3}; do
     case $model in lewm) plan=flat ;; *_l*) plan=l${model##*_l} ;; *) echo "unknown model $model"; continue ;; esac
     ckpt=$HJEPA_HOME/ckpts/iiwa/iiwa_$model/seed$seed/iiwa_${model}_object.ckpt
-    [ -f $ckpt ] || { echo "== $model seed $seed: no checkpoint $ckpt (train it first)"; failed="$failed $model"; continue; }
+    [ -f $ckpt ] || { echo "== $model seed $seed: no checkpoint $ckpt (train it first)"; failed="$failed $model/$ts"; continue; }
     out=$B/results/$ts/${model}_s$seed
     if [ -f "$out/metrics.yaml" ]; then echo "== $model seed $seed: done already, skipped"; else
       echo "== $model seed $seed planner iiwa_$plan, $n tasks of $ts, budget $bud ($(date +%H:%M))"
       python eval.py --config-name "iiwa_$plan" seed="$seed" policy="$ckpt" load_eval_trajs_path=$B/$ts.pt \
         eval.num_eval="$n" eval.eval_budget="$bud" eval.goal_offset_steps=1 output.dir="$out" \
-        || { failed="$failed $model"; continue; }
+        || { failed="$failed $model/$ts"; continue; }
     fi
     if [ "$VIDEOS" -gt 0 ] && [ "$seed" = 42 ]; then
       python /workspace/run/scripts/official_video.py --env iiwa --model "$model" --seed "$seed" --tasks "$VIDEOS" \
@@ -123,6 +125,7 @@ eval)
     fi
   done
   summary $ts
+  done
   [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; } ;;
 rollout)
   ts=${1:?taskset}; policy=${2:?policy}; name=${3:-${policy##*:}}

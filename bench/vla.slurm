@@ -79,6 +79,7 @@ rollouts() {  # exp step out_dir smoke(0/1) [harness args...]
       --policy bench.policies.openpi_remote:OpenPIPolicy --policy_kwargs "{\"port\": $port}" \
       --budget "$BUDGET" --out "$out" "$@")
   kill $server 2>/dev/null || true
+  wait $server 2>/dev/null || true  # port free again before a second task set starts its own server
 }
 
 case $MODE in
@@ -123,18 +124,21 @@ train)
   exp=${1:?exp}
   HF_HUB_OFFLINE=1 XLA_PYTHON_CLIENT_MEM_FRACTION=0.92 \
     openpi_py /workspace/run/bench/vla/pi05_cube.py train --exp "$exp" --steps "$STEPS" --batch "$BATCH" ;;
-eval)
+eval)  # TASKSET may list several task sets; an iiwa set brings its own step budget
   exp=${1:?exp}; step=${2:-}
   name=pi05_${exp}${step:+_step$step}
-  rollouts "$exp" "$step" /workspace/bench/results/$TASKSET/$name 0 --video "$VIDEOS"
-  if [ "$ROBOT" = iiwa ]; then  # same layout as bench/iiwa.slurm
-    vids=/workspace/run/logs/iiwa/videos/$TASKSET/$name table=/workspace/run/logs/iiwa/${TASKSET}_summary.md
-  else
-    vids=/workspace/run/logs/bench/videos/$name table=/workspace/run/logs/bench/summary.md
-  fi
-  mkdir -p $vids && cp -r /workspace/bench/results/$TASKSET/$name/videos/. $vids/
-  python3 /workspace/run/bench/summary.py --root /workspace/bench/results/$TASKSET \
-    --tasks /workspace/bench/$TASKSET.json --out $table || true ;;
+  for ts in $TASKSET; do
+    if [ "$ROBOT" = iiwa ]; then  # same layout as bench/iiwa.slurm
+      BUDGET=$(python3 -c "import json; print(json.load(open(\"/workspace/bench/$ts.json\"))[\"eval_budget\"])")
+      vids=/workspace/run/logs/iiwa/videos/$ts/$name table=/workspace/run/logs/iiwa/${ts}_summary.md
+    else
+      vids=/workspace/run/logs/bench/videos/$name table=/workspace/run/logs/bench/summary.md
+    fi
+    TASKSET=$ts rollouts "$exp" "$step" /workspace/bench/results/$ts/$name 0 --video "$VIDEOS"
+    mkdir -p $vids && cp -r /workspace/bench/results/$ts/$name/videos/. $vids/
+    python3 /workspace/run/bench/summary.py --root /workspace/bench/results/$ts \
+      --tasks /workspace/bench/$ts.json --out $table || true
+  done ;;
 smoke)
   HF_HUB_OFFLINE=1 openpi_py /workspace/run/bench/vla/pi05_cube.py norm-stats --smoke --batch 8 --max_frames 2048
   rm -rf $P/work/checkpoints/pi05_${ROBOT}_smoke/smoke /workspace/bench/smoke

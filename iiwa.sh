@@ -4,20 +4,24 @@
 # Needs ./official.sh install cube (the authors' environment). π0.5 also needs ./vla.sh setup. Run from the repo root.
 #
 #   ./iiwa.sh data                # GPU job: robot model, babbling (10,000 + 200 episodes), both task sets,
-#                                 #   scripted pusher + random actions on both (~6-10 h)
+#                                 #   scripted pusher + random actions on both
 #   ./iiwa.sh train [models]      # GPU jobs, one per model and seed: the authors' training (default lewm hjepa_l3)
-#   ./iiwa.sh eval [models]       # GPU jobs, one per seed and task set: their planner on the tasks
+#   ./iiwa.sh eval [models]       # GPU job per seed: their planner on both task sets
 #   ./iiwa.sh pi05 convert        # CPU job: babbling -> goal-image LeRobot dataset + normalisation stats
 #   ./iiwa.sh pi05 smoke          # GPU job (~15 min): the π0.5 pipeline with a tiny dummy model, after convert
-#   ./iiwa.sh pi05 train [exp]    # GPU job (H200): fine-tune π0.5 (default 20k steps, batch 64; exp default run1)
-#   ./iiwa.sh pi05 eval [exp] [step]  # GPU jobs: serve the checkpoint, run both task sets
-#   ./iiwa.sh all                 # data -> train -> eval for H-JEPA/LeWM, and data -> convert -> smoke ->
-#                                 #   train -> eval for π0.5, each job waiting for the ones it needs
+#   ./iiwa.sh pi05 train [exp]    # GPU job (H200): fine-tune π0.5 (default 10k steps, batch 64; exp default run1)
+#   ./iiwa.sh pi05 eval [exp] [step]  # GPU job: serve the checkpoint, run both task sets
+#   ./iiwa.sh all                 # data -> train -> eval for H-JEPA/LeWM, and data -> convert -> train ->
+#                                 #   eval for π0.5, each job waiting for the ones it needs (no smoke job:
+#                                 #   the same pipeline already ran for Cube; run ./iiwa.sh pi05 smoke to check it)
 #   ./iiwa.sh summary             # both tables -> logs/iiwa/iiwa_{pose,offset}_v1_summary.md
 #
 # Task sets: iiwa_pose_v1 (150 fixed poses, near / mid / far, 100 steps) and iiwa_offset_v1 (150 start/goal
 # pairs 25 steps apart in held-out babbling, 50 steps).
-# Overrides: SEEDS="42 43 44"  EPISODES=10000 (babbling)  STEPS=20000 BATCH=64 (π0.5)  TIME=hh:mm:ss
+# One seed by default: `./iiwa.sh all` submits 7 jobs (data, 2 trainings, 1 eval; π0.5 convert, train, eval).
+# Time limits follow the Cube runs (H-JEPA eval 2-3 h, π0.5 10k steps ~4 h); a training job that hits its
+# limit resumes from its last checkpoint when resubmitted.
+# Overrides: SEEDS="42" (e.g. "42 43 44")  EPISODES=10000 (babbling)  STEPS=10000 BATCH=64 (π0.5)  TIME=hh:mm:ss
 #   AFTER=<job id>  VIDEOS=4  GPU="--gres=gpu:h200:1" (π0.5 train)  TRAIN_MEM=128GB (π0.5 train)
 #   MEM=64GB (H-JEPA train)
 
@@ -25,8 +29,8 @@ set -euo pipefail
 mkdir -p logs/iiwa logs/bench
 SUBMIT=(sbatch --job-name="hjepa_${USER}" --mail-user="${USER}@nyu.edu" --parsable)
 EXPORT="ALL,EPISODES=${EPISODES:-10000},VIDEOS=${VIDEOS:-4}"
-VLA_EXPORT="ALL,ROBOT=iiwa,STEPS=${STEPS:-20000},BATCH=${BATCH:-64},VIDEOS=${VIDEOS:-4}"
-SEEDS="${SEEDS:-42 43 44}"
+VLA_EXPORT="ALL,ROBOT=iiwa,STEPS=${STEPS:-10000},BATCH=${BATCH:-64},VIDEOS=${VIDEOS:-4}"
+SEEDS="${SEEDS:-42}"
 TASKSETS="iiwa_pose_v1 iiwa_offset_v1"
 read -r -a TRAIN_GPU <<< "${GPU:---gres=gpu:h200:1}"
 TRAIN_GPU+=(--mem="${TRAIN_MEM:-128GB}")
@@ -37,39 +41,31 @@ submit() {  # after-job-ids(colon-separated or empty) time [sbatch options...] -
   local id; id=$("${SUBMIT[@]}" "${dep[@]}" --time="${TIME:-$time}" "$@")
   echo "${id%%;*}"
 }
-budget_of() { case $1 in iiwa_pose_v1) echo 100 ;; *) echo 50 ;; esac; }
 
-data() { submit "$1" 12:00:00 --gres=gpu:1 --export="$EXPORT" bench/iiwa.slurm data; }
+data() { submit "$1" 05:00:00 --gres=gpu:1 --export="$EXPORT" bench/iiwa.slurm data; }
 train() {  # after models -> job ids
   local after=$1 ids=() m s; shift
   for m in "$@"; do for s in $SEEDS; do
-    ids+=("$(submit "$after" 48:00:00 --gres=gpu:1 --mem="${MEM:-64GB}" --export="$EXPORT" bench/iiwa.slurm train "$m" "$s")")
+    ids+=("$(submit "$after" 12:00:00 --gres=gpu:1 --mem="${MEM:-64GB}" --export="$EXPORT" bench/iiwa.slurm train "$m" "$s")")
     echo "  train $m seed $s: job ${ids[-1]}" >&2
   done; done
   local IFS=:; echo "${ids[*]}"
 }
-evaluate() {  # after models
-  local after=$1 n s ts; shift
-  n=$#
-  for s in $SEEDS; do for ts in $TASKSETS; do
-    local hours=$(( 2 * n + 1 )); [ "$ts" = iiwa_pose_v1 ] && hours=$(( 3 * n + 1 ))
-    echo "  eval seed $s $ts: job $(submit "$after" "$(printf '%02d:00:00' $hours)" --gres=gpu:1 --cpus-per-task=10 \
-      --export="$EXPORT" bench/iiwa.slurm eval "$ts" "$s" "$@") ($*)"
-  done; done
+evaluate() {  # after models: one job per seed, both task sets (~1.5 h per model on Cube-sized sets)
+  local after=$1 s; shift
+  for s in $SEEDS; do
+    echo "  eval seed $s: job $(submit "$after" "$(printf '%02d:00:00' $(( 2 * $# + 1 )))" --gres=gpu:1 --cpus-per-task=10 \
+      --export="$EXPORT" bench/iiwa.slurm eval "$s" "$@") ($*)"
+  done
 }
 pi05() {  # after mode [args]
   local after=$1 mode=$2; shift 2
   case $mode in
-    convert) submit "$after" 24:00:00 --export="$VLA_EXPORT" bench/vla.slurm convert ;;
+    convert) submit "$after" 12:00:00 --export="$VLA_EXPORT" bench/vla.slurm convert ;;
     smoke)   submit "$after" 01:00:00 --gres=gpu:1 --export="$VLA_EXPORT,TASKSET=iiwa_pose_v1,BUDGET=100" bench/vla.slurm smoke ;;
-    train)   submit "$after" 24:00:00 "${TRAIN_GPU[@]}" --export="$VLA_EXPORT" bench/vla.slurm train "${1:-run1}" ;;
-    eval)
-      local ids=() ts
-      for ts in $TASKSETS; do
-        ids+=("$(submit "$after" 06:00:00 --gres=gpu:1 --export="$VLA_EXPORT,TASKSET=$ts,BUDGET=$(budget_of "$ts")" \
-          bench/vla.slurm eval "${1:-run1}" ${2:-})")
-      done
-      echo "${ids[*]}" ;;
+    train)   submit "$after" 07:00:00 "${TRAIN_GPU[@]}" --export="$VLA_EXPORT" bench/vla.slurm train "${1:-run1}" ;;
+    eval)    submit "$after" 04:00:00 --gres=gpu:1 --export="$VLA_EXPORT,TASKSET=$TASKSETS" \
+               bench/vla.slurm eval "${1:-run1}" ${2:-} ;;
     *) echo "Usage: ./iiwa.sh pi05 convert | smoke | train [exp] | eval [exp] [step]" >&2; exit 1 ;;
   esac
 }
@@ -97,9 +93,8 @@ case "${1:-}" in
       SEEDS=$seed evaluate "$T" lewm hjepa_l3
     done
     C=$(pi05 "$D" convert); echo "π0.5 convert: job $C"
-    K=$(pi05 "$C" smoke); echo "π0.5 smoke: job $K"
-    P=$(pi05 "$K" train run1); echo "π0.5 train: job $P"
-    echo "π0.5 eval: jobs $(pi05 "$P" eval run1)"
+    P=$(pi05 "$C" train run1); echo "π0.5 train: job $P"
+    echo "π0.5 eval: job $(pi05 "$P" eval run1)"
     echo "Tables: ./iiwa.sh summary (also written to logs/iiwa/ after every job)"
     ;;
   summary)
