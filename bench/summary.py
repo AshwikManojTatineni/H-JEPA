@@ -1,4 +1,4 @@
-"""Cube pose benchmark table: success rate per method and difficulty band, mean +- SE over seeds.
+"""Benchmark table (Cube pose, or an iiwa 14 task set): success rate per method and band, mean +- SE over seeds.
 
 Reads <root>/<method>[_s<seed>]/episodes.jsonl (bench/harness.py) or metrics.yaml (the authors'
 eval.py, whose episode_successes follow the task order) and the task list <tasks>.json for bands.
@@ -19,7 +19,8 @@ p.add_argument("--tasks", default=os.path.join(W, "cube_pose_v1.json"))
 p.add_argument("--out", default=None)
 a = p.parse_args()
 
-bands = [t["band"] for t in json.load(open(a.tasks))["tasks"]]
+info = json.load(open(a.tasks))
+bands = [t["band"] for t in info["tasks"]]
 order = list(dict.fromkeys(bands))
 NAMES = {"oracle": "Scripted expert (privileged state; reference)", "random": "Random actions (floor)",
          "lewm": "LeWM (flat JEPA planning)", "hjepa_l2": "H-JEPA 2-level", "hjepa_l3": "H-JEPA 3-level",
@@ -75,9 +76,17 @@ for method, rs in sorted(runs.items(), key=lambda kv: list(NAMES).index(kv[0]) i
         row.append(mean_se([100 * sum(s[i] for i in idx) / len(idx) for s, _ in rs]))
     lines.append("| " + " | ".join(row) + " |")
 
-text = (f"# Cube pose benchmark: success rate (%), {len(bands)} tasks\n\n"
-        "Bands are start-to-goal distances: near 6-10 cm, mid 10-20 cm, far 20-35 cm. Success: cube within "
-        "4 cm of the goal (the environment's own test). Mean ± SE over seeds.\n\n" + "\n".join(lines) + "\n")
+if info.get("env") == "iiwa" and info.get("kind") == "offset":
+    about = (f"KUKA iiwa 14 pushing, {info['benchmark']}: start and goal are frames 25 steps apart in held-out "
+             f"babbling, budget {info['eval_budget']} steps. Success: cube within 4 cm of the goal position.")
+elif info.get("env") == "iiwa":
+    about = (f"KUKA iiwa 14 pushing, {info['benchmark']}: bands are start-to-goal distances near 4-8 cm, mid 8-15 cm, "
+             f"far 15-25 cm, budget {info['eval_budget']} steps. Success: cube within 4 cm of the goal position.")
+else:
+    about = ("Cube pose benchmark. Bands are start-to-goal distances: near 6-10 cm, mid 10-20 cm, far 20-35 cm. "
+             "Success: cube within 4 cm of the goal (the environment's own test).")
+text = (f"# {info.get('benchmark', 'Benchmark')}: success rate (%), {len(bands)} tasks\n\n"
+        f"{about} Mean ± SE over seeds.\n\n" + "\n".join(lines) + "\n")
 print(text)
 if a.out:
     open(a.out, "w", encoding="utf-8").write(text)

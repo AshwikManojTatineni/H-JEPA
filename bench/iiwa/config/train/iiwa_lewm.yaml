@@ -1,0 +1,8 @@
+# iiwa 14 pushing: flat LeWM baseline (a single level), as the authors' cube_lewm.yaml.
+defaults:
+- base/iiwa
+- _self_
+output_model_name: iiwa_lewm
+num_levels: 1
+trainer:
+  max_epochs: 10

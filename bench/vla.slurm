@@ -11,7 +11,8 @@
 #SBATCH --output=logs/vla_%j.out
 #SBATCH --error=logs/vla_%j.err
 
-# π0.5 (openpi) on the Cube pose benchmark (normally submitted through ./vla.sh):
+# π0.5 (openpi) on the Cube pose benchmark (normally submitted through ./vla.sh), or with ROBOT=iiwa on
+# the iiwa 14 pushing tasks (normally through ./iiwa.sh pi05 ...; needs ./iiwa.sh data first):
 #   sbatch bench/vla.slurm setup     # CPU: openpi env, Cube training data (46 GB download), π0.5 base weights
 #   sbatch bench/vla.slurm convert   # CPU: h5 -> goal-image LeRobot dataset, then normalisation stats
 #   sbatch --gres=gpu:h200:1 bench/vla.slurm train <exp>          # fine-tune (resumes after requeue)
@@ -22,6 +23,8 @@
 # bench/results/<taskset>/pi05_<exp>/. Needs ./install.sh and ./official.sh install cube first.
 set -euo pipefail
 
+ROBOT="${ROBOT:-cube}"
+case $ROBOT in cube) DEFAULT_TASKSET=cube_pose_v1 ;; iiwa) DEFAULT_TASKSET=iiwa_pose_v1 ;; *) echo "ROBOT=$ROBOT: cube or iiwa" >&2; exit 1 ;; esac
 MODE=${1:?mode}
 shift
 WORK="/scratch/$USER/hjepa_work"
@@ -31,7 +34,8 @@ OPENPI_COMMIT="${OPENPI_COMMIT:-215abfb217dbac7d5f1273282331b9b1866c0479}"  # op
 [ -f "$OFF/venv/pyvenv.cfg" ] || { echo "Missing $OFF/venv; run ./official.sh install cube first." >&2; exit 1; }
 
 NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hjepa-vla-$SLURM_JOB_ID"
-mkdir -p "$NODE_TMP" "$WORK/openpi/userhome" "$WORK/data" "$WORK/bench/results" "${SLURM_SUBMIT_DIR}/logs/bench"
+mkdir -p "$NODE_TMP" "$WORK/openpi/userhome" "$WORK/data" "$WORK/bench/results" "${SLURM_SUBMIT_DIR}/logs/bench" \
+  "${SLURM_SUBMIT_DIR}/logs/iiwa"
 export APPTAINER_TMPDIR="$NODE_TMP"
 trap 'rm -rf "$NODE_TMP"' EXIT
 NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name,memory.total --format=csv
@@ -40,7 +44,8 @@ NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name
 apptainer exec $NV --containall \
   --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env COMMIT="$OPENPI_COMMIT" \
   --env EPISODES="${EPISODES:-9800}" --env NORM_FRAMES="${NORM_FRAMES:-200000}" \
-  --env STEPS="${STEPS:-20000}" --env BATCH="${BATCH:-64}" --env TASKSET="${TASKSET:-cube_pose_v1}" \
+  --env STEPS="${STEPS:-20000}" --env BATCH="${BATCH:-64}" --env TASKSET="${TASKSET:-$DEFAULT_TASKSET}" \
+  --env ROBOT="$ROBOT" --env VLA_ROBOT="$ROBOT" \
   --env BUDGET="${BUDGET:-100}" --env VIDEOS="${VIDEOS:-4}" --env JOB="${SLURM_JOB_ID}" \
   -B "$OFF:/workspace/official:rw" -B "$WORK/openpi:/workspace/openpi:rw" -B "$WORK/data:/workspace/data:rw" \
   -B "$WORK/bench:/workspace/bench:rw" -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" -B "$NODE_TMP:/tmp:rw" \
@@ -70,7 +75,7 @@ rollouts() {  # exp step out_dir smoke(0/1) [harness args...]
   grep -m1 serving $log || true
   (cd $O/repo/h_jepa && PATH=$O/venv/bin:$PATH HJEPA_HOME=$O/home MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
     PYTHONPATH=$O/repo:/workspace/run:$P/repo/packages/openpi-client/src \
-    python /workspace/run/bench/harness.py --tasks /workspace/bench/$TASKSET.pt \
+    python /workspace/run/bench/harness.py --env $ROBOT --tasks /workspace/bench/$TASKSET.pt \
       --policy bench.policies.openpi_remote:OpenPIPolicy --policy_kwargs "{\"port\": $port}" \
       --budget "$BUDGET" --out "$out" "$@")
   kill $server 2>/dev/null || true
@@ -87,7 +92,7 @@ setup)
   # 2. The websocket client for the benchmark harness, in the authors environment (its numpy untouched).
   $UV pip install -q --python $O/venv/bin/python websockets msgpack typing_extensions
   # 3. Cube training data: LeWM release (quentinll/lewm-cube, MIT), 10,000 episodes x 200 steps.
-  if [ ! -f $D/cube_single_expert.h5 ]; then
+  if [ "$ROBOT" = cube ] && [ ! -f $D/cube_single_expert.h5 ]; then
     HF_HOME=$O/hf-cache $O/tools/bin/hf download quentinll/lewm-cube --repo-type dataset --include "*.zst" --local-dir $D >/dev/null
     $P/venv/bin/python - $D/cube_single_expert.tar.zst $D <<EOF
 import sys, tarfile, zstandard
@@ -102,11 +107,18 @@ EOF
   openpi_py -c "from openpi.shared import download as d; print(d.maybe_download(\"gs://openpi-assets/checkpoints/pi05_base/params\")); print(d.maybe_download(\"gs://big_vision/paligemma_tokenizer.model\", gs={\"token\": \"anon\"}))"
   du -sh $P/venv $P/cache $D 2>/dev/null || true ;;
 convert)
-  openpi_py /workspace/run/bench/convert_lerobot.py --h5 $D/cube_single_expert.h5 --repo_id local/cube_goal \
-    --episodes "$EPISODES" --writer_threads 8 --writer_processes 8
-  cp $P/lerobot/local/cube_goal_report.json /workspace/run/logs/bench/lerobot_report.json
+  if [ "$ROBOT" = iiwa ]; then  # hindsight goals over the same babbling H-JEPA trains on
+    repo=iiwa_push_goal
+    openpi_py /workspace/run/bench/iiwa/convert_lerobot.py --h5 $O/home/iiwa_push_babble_train.h5 \
+      --repo_id local/$repo --writer_threads 8 --writer_processes 8
+  else
+    repo=cube_goal
+    openpi_py /workspace/run/bench/convert_lerobot.py --h5 $D/cube_single_expert.h5 --repo_id local/$repo \
+      --episodes "$EPISODES" --writer_threads 8 --writer_processes 8
+  fi
+  cp $P/lerobot/local/${repo}_report.json /workspace/run/logs/bench/lerobot_${repo}_report.json
   HF_HUB_OFFLINE=1 openpi_py /workspace/run/bench/vla/pi05_cube.py norm-stats --max_frames "$NORM_FRAMES"
-  du -sh $P/lerobot/local/cube_goal ;;
+  du -sh $P/lerobot/local/$repo ;;
 train)
   exp=${1:?exp}
   HF_HUB_OFFLINE=1 XLA_PYTHON_CLIENT_MEM_FRACTION=0.92 \
@@ -115,16 +127,21 @@ eval)
   exp=${1:?exp}; step=${2:-}
   name=pi05_${exp}${step:+_step$step}
   rollouts "$exp" "$step" /workspace/bench/results/$TASKSET/$name 0 --video "$VIDEOS"
-  mkdir -p /workspace/run/logs/bench/videos/$name
-  cp -r /workspace/bench/results/$TASKSET/$name/videos/. /workspace/run/logs/bench/videos/$name/
+  if [ "$ROBOT" = iiwa ]; then  # same layout as bench/iiwa.slurm
+    vids=/workspace/run/logs/iiwa/videos/$TASKSET/$name table=/workspace/run/logs/iiwa/${TASKSET}_summary.md
+  else
+    vids=/workspace/run/logs/bench/videos/$name table=/workspace/run/logs/bench/summary.md
+  fi
+  mkdir -p $vids && cp -r /workspace/bench/results/$TASKSET/$name/videos/. $vids/
   python3 /workspace/run/bench/summary.py --root /workspace/bench/results/$TASKSET \
-    --tasks /workspace/bench/$TASKSET.json --out /workspace/run/logs/bench/summary.md || true ;;
+    --tasks /workspace/bench/$TASKSET.json --out $table || true ;;
 smoke)
   HF_HUB_OFFLINE=1 openpi_py /workspace/run/bench/vla/pi05_cube.py norm-stats --smoke --batch 8 --max_frames 2048
-  rm -rf $P/work/checkpoints/pi05_cube_smoke/smoke /workspace/bench/smoke
+  rm -rf $P/work/checkpoints/pi05_${ROBOT}_smoke/smoke /workspace/bench/smoke
   HF_HUB_OFFLINE=1 openpi_py /workspace/run/bench/vla/pi05_cube.py train --smoke --exp smoke --steps 50 --batch 8
   rollouts smoke "" /workspace/bench/smoke 1 --limit 3 --video 1
-  mkdir -p /workspace/run/logs/bench/videos/pi05_smoke && cp -r /workspace/bench/smoke/videos/. /workspace/run/logs/bench/videos/pi05_smoke/
+  mkdir -p /workspace/run/logs/bench/videos/pi05_${ROBOT}_smoke
+  cp -r /workspace/bench/smoke/videos/. /workspace/run/logs/bench/videos/pi05_${ROBOT}_smoke/
   echo "smoke OK: dataset, training, checkpoint, serving and benchmark rollouts all ran (the dummy model is untrained)" ;;
 *) echo "unknown mode $MODE" >&2; exit 1 ;;
 esac

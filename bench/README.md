@@ -98,7 +98,7 @@ LIBERO evaluation.
 | Command | What it does | Job | Time (estimate) |
 |---|---|---|---|
 | `./vla.sh setup` | openpi env, Cube training data (46 GB download, unpacked; archive deleted after), π0.5 base weights | CPU | 3–5 h |
-| `./vla.sh convert` | LeRobot dataset (~55 GB) and normalisation stats; report in `logs/bench/lerobot_report.json` | CPU | 6–12 h |
+| `./vla.sh convert` | LeRobot dataset (~55 GB) and normalisation stats; report in `logs/bench/lerobot_cube_goal_report.json` | CPU | 6–12 h |
 | `./vla.sh smoke` | the whole pipeline with openpi's tiny dummy model: 50 training steps, then serving and 3 tasks | GPU | ~15 min |
 | `./vla.sh train [exp]` | full fine-tune (more than 70 GB of GPU memory; H200 by default, `GPU=...` to change; 128 GB of RAM, `TRAIN_MEM=...`: each checkpoint save copies about 50 GB into RAM, and the first save needed just over 96 GB) | GPU | ~2.5 s per step at batch 64 on an H200 (about 7 h for 10k steps), resumes after requeue |
 | `./vla.sh eval [exp] [step]` | serve the latest (or given) checkpoint and run all 150 tasks plus 4 videos | GPU | ~1–3 h |
@@ -106,3 +106,51 @@ LIBERO evaluation.
 `./vla.sh all` queues all five jobs, each starting when the previous one succeeds. `EPISODES=2000`
 converts fewer episodes for a faster first run. Results go into the same table as the other methods
 (`./bench.sh summary`); videos go to `logs/bench/videos/pi05_<exp>/`.
+
+## KUKA iiwa 14 pushing (`iiwa/`, `../iiwa.sh`)
+
+A second comparison where neither side gets demonstrations: H-JEPA and LeWM are trained from
+scratch with the authors' own code (`main_hjepa.py`, unchanged) on motor babbling of a different
+robot, and π0.5 is fine-tuned on the same babbling, with goals added in hindsight. Both are then
+scored on the same tasks.
+
+- **Robot and scene** (`iiwa/env.py`): the KUKA LBR iiwa 14 from MuJoCo Menagerie (BSD-3, fetched at a
+  pinned commit by the data job; not stored in this repository), with a rod-and-ball pusher on the
+  flange and a 5 cm, 0.3 kg cube on the floor. Actions are 3-D tool-tip displacements of up to 2 cm
+  per 0.05 s step, turned into joint targets by damped-least-squares IK with the pusher held pointing
+  down. The image is a 224×224 side view. Success means the cube's centre is within 4 cm of the goal
+  position.
+- **Babbling** (`iiwa/babble.py`): 10,000 training and 200 validation episodes of 200 steps. The
+  tip chases random waypoints at random speeds, with smooth noise added. Half the waypoints line up a
+  push through the cube, because purely random motion almost never touches a 5 cm cube. No episode
+  has a goal. `logs/iiwa/iiwa_push_babble_report.json` says how often the cube moved.
+- **Tasks** (`iiwa/make_tasks.py`): two sets in the authors' task format.
+  - `iiwa_pose_v1`: 150 fixed start and goal poses, in three distance bands: near 4–8 cm, mid
+    8–15 cm, far 15–25 cm. The goal image shows the tool hovering 10 cm above the cube. Budget 100
+    steps.
+  - `iiwa_offset_v1`: 150 start/goal pairs taken 25 steps apart from the held-out babbling, where
+    the cube moved at least 6 cm (the way the authors cut their Cube tasks from data). Budget 50
+    steps.
+- **References** (`iiwa/oracle.py`): a scripted pusher that reads the true poses gets 100% on a
+  local sample of both sets (18 pose tasks; 12 offset tasks). Random actions get 0% on the 18 pose
+  tasks.
+- **H-JEPA / LeWM** (`iiwa/config/`): the authors' Cube configs. The only changes are the dataset,
+  the 3-D action, and no probing or planning callbacks at the end of training. The planners are
+  their `cube_flat` / `cube_l3` settings, unchanged.
+- **π0.5** (`iiwa/convert_lerobot.py`, `vla/pi05_cube.py` with `VLA_ROBOT=iiwa`): windows of 20–60
+  babbling steps in which the cube moves at least 3 cm. The window's last frame, with the tool clear
+  of the cube, is the goal image. State is the tip position; actions are the same 3-D commands.
+
+| Command | What it does | Job | Time (estimate) |
+|---|---|---|---|
+| `./iiwa.sh data` | robot model, babbling (~62 GB h5), both task sets, scripted pusher and random on both | GPU | 6–10 h |
+| `./iiwa.sh train [models]` | one job per model and seed (`SEEDS="42 43 44"`, default models `lewm hjepa_l3`); 64 GB of RAM, `MEM=...` | GPU | up to 48 h; resubmitting resumes from the last checkpoint |
+| `./iiwa.sh eval [models]` | one job per seed and task set: their planner, plus 4 videos for seed 42 | GPU | 5–7 h |
+| `./iiwa.sh pi05 convert` | hindsight-goal LeRobot dataset and normalisation stats (needs `./vla.sh setup` done once) | CPU | 6–12 h |
+| `./iiwa.sh pi05 smoke` / `train [exp]` / `eval [exp] [step]` | as for Cube; eval runs both task sets | GPU | as for Cube |
+| `./iiwa.sh all` | everything above in order, each job waiting for the ones it needs | | |
+| `./iiwa.sh summary` | `logs/iiwa/iiwa_pose_v1_summary.md` and `logs/iiwa/iiwa_offset_v1_summary.md` | login node | seconds |
+
+Videos: `logs/iiwa/videos/<task set>/<method>/` (harness and π0.5) and
+`logs/iiwa/videos/iiwa_<pose|offset>_v1_<model>_s42/` (H-JEPA, LeWM). Results:
+`/scratch/$USER/hjepa_work/bench/results/<task set>/`.

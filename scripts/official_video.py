@@ -21,7 +21,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 p = argparse.ArgumentParser()
-p.add_argument("--env", required=True, help="fourroom | ant | cube | pusht")
+p.add_argument("--env", required=True, help="fourroom | ant | cube | pusht | iiwa (bench/iiwa)")
 p.add_argument("--model", required=True, help="lewm | hjepa_l2..4 | hwm_l2..4")
 p.add_argument("--seed", type=int, default=42)
 p.add_argument("--tasks", type=int, default=4, help="first N of the 50 evaluation tasks")

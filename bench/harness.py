@@ -1,4 +1,5 @@
-"""Closed-loop rollouts of any Cube policy on the pose benchmark (the tasks from make_tasks.py).
+"""Closed-loop rollouts of any policy on a benchmark task set: Cube (make_tasks.py) or iiwa 14 pushing
+(bench/iiwa/make_tasks.py, with --env iiwa).
 
 Every non-JEPA method (scripted oracle, VLAs, the agent, offline RL) runs through this loop, so they
 all see the same start states, goal images, step budget and success test as H-JEPA does in the
@@ -7,10 +8,11 @@ authors' eval.py: start state set with set_state(qpos, qvel), goal set with set_
 
     python bench/harness.py --tasks cube_pose_v1.pt --policy oracle --out results/oracle --budget 200
     python bench/harness.py ... --policy my_pkg.my_module:MyPolicy   # any class with reset/act
+    python bench/harness.py --env iiwa --tasks iiwa_pose_v1.pt --policy oracle --out results/oracle --budget 100
 
 A policy is a class constructed as Policy(env, **kwargs) with
     reset(task_meta)  -> None                 called before each task
-    act(obs) -> np.ndarray of 5 floats in [-1, 1]   (dx, dy, dz, dyaw, gripper), the env's action
+    act(obs) -> np.ndarray in [-1, 1], the env's action: Cube 5 (dx, dy, dz, dyaw, gripper), iiwa 3 (dx, dy, dz)
 where obs = {"pixels": HxWx3 uint8 current camera image, "goal": HxWx3 uint8 goal image,
              "state": proprio + privileged dict (only the oracle may read privileged/*), "step": int}.
 Writes <out>/episodes.jsonl (one line per task) and <out>/summary.json; --video N also writes the
@@ -27,7 +29,10 @@ import time
 import numpy as np
 
 
-def make_env():
+def make_env(name="cube"):
+    if name == "iiwa":
+        from bench.iiwa.env import IiwaPushEnv
+        return IiwaPushEnv(terminate_at_goal=False)
     import gymnasium as gym
     import stable_worldmodel  # noqa: F401  (registers swm/OGBCube-v0)
     return gym.make("swm/OGBCube-v0", env_type="single", ob_type="states", multiview=False,
@@ -36,6 +41,10 @@ def make_env():
 
 
 def cube_pose(u):
+    if hasattr(u, "cube_pose"):  # iiwa env
+        from bench.iiwa.env import yaw_of
+        pos, quat = u.cube_pose()
+        return pos, yaw_of(quat)
     from ogbench.manipspace import lie
     c = int(u._model.joint("object_joint_0").qposadr[0])
     pos, quat = u._data.qpos[c:c + 3].copy(), u._data.qpos[c + 3:c + 7].copy()
@@ -60,12 +69,13 @@ class RandomPolicy:
     """Uniform random actions: a floor for the success rate."""
     def __init__(self, env, seed=0):
         self.rng = np.random.default_rng(seed)
+        self.dim = int(np.prod(env.action_space.shape))
 
     def reset(self, meta):
         pass
 
     def act(self, obs):
-        return self.rng.uniform(-1, 1, 5).astype(np.float32)
+        return self.rng.uniform(-1, 1, self.dim).astype(np.float32)
 
 
 class OraclePolicy:
@@ -90,7 +100,10 @@ class OraclePolicy:
 POLICIES = {"oracle": OraclePolicy, "random": RandomPolicy}
 
 
-def load_policy(name):
+def load_policy(name, env_name="cube"):
+    if env_name == "iiwa" and name == "oracle":
+        from bench.iiwa.oracle import IiwaOraclePolicy
+        return IiwaOraclePolicy
     if name in POLICIES:
         return POLICIES[name]
     mod, _, cls = name.partition(":")
@@ -109,6 +122,7 @@ def write_video(path, frames, goal, fps=10):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--tasks", required=True)
+    p.add_argument("--env", choices=["cube", "iiwa"], default="cube")
     p.add_argument("--policy", default="oracle")
     p.add_argument("--policy_kwargs", default="{}", help="JSON passed to the policy constructor")
     p.add_argument("--out", required=True)
@@ -121,10 +135,10 @@ def main():
     payload = torch.load(a.tasks, map_location="cpu", weights_only=False)
     tasks, metas = payload["data"], payload["task_info"]["tasks"]
     n = len(tasks) if a.limit is None else min(a.limit, len(tasks))
-    env = make_env()
+    env = make_env(a.env)
     env.reset(seed=0)
     u = env.unwrapped
-    policy = load_policy(a.policy)(env, **json.loads(a.policy_kwargs or "{}"))
+    policy = load_policy(a.policy, a.env)(env, **json.loads(a.policy_kwargs or "{}"))
     os.makedirs(os.path.join(a.out, "videos"), exist_ok=True)
 
     done = set()
@@ -171,7 +185,7 @@ def main():
                             frames, goal_img)
 
     recs = [json.loads(line) for line in open(ep_path)]
-    summary = {"policy": a.policy, "budget": a.budget, "n": len(recs),
+    summary = {"env": a.env, "policy": a.policy, "budget": a.budget, "n": len(recs),
                "success_rate": 100 * float(np.mean([r["success"] for r in recs]))}
     for band in sorted({r["band"] for r in recs}):
         rb = [r for r in recs if r["band"] == band]

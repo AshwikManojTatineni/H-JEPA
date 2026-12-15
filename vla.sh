@@ -9,6 +9,7 @@
 #   ./vla.sh eval [exp] [step]  # GPU job: serve the checkpoint and run the 150 benchmark tasks
 #   ./vla.sh all [exp]          # setup -> convert -> smoke -> train -> eval, each waiting for the previous one
 #
+# The iiwa 14 comparison uses this too, through ./iiwa.sh pi05 ... (which sets ROBOT=iiwa).
 # Overrides: EPISODES=9800 (training episodes converted)  STEPS=20000  BATCH=64
 #   GPU="--gres=gpu:h200:1" (train)  TRAIN_MEM=128GB  TIME=hh:mm:ss  AFTER=<job id>  BUDGET=100  VIDEOS=4
 # Training needs the extra RAM: each checkpoint save copies the whole train state (~50 GB) into host memory; the first save peaked just above 96 GB.
@@ -16,7 +17,7 @@
 set -euo pipefail
 mkdir -p logs/bench
 SUBMIT=(sbatch --job-name="hjepa_${USER}" --mail-user="${USER}@nyu.edu" --parsable)
-EXPORT="ALL,EPISODES=${EPISODES:-9800},STEPS=${STEPS:-20000},BATCH=${BATCH:-64},BUDGET=${BUDGET:-100},VIDEOS=${VIDEOS:-4}"
+EXPORT="ALL,ROBOT=${ROBOT:-cube},EPISODES=${EPISODES:-9800},STEPS=${STEPS:-20000},BATCH=${BATCH:-64},BUDGET=${BUDGET:-100},VIDEOS=${VIDEOS:-4}"
 read -r -a TRAIN_GPU <<< "${GPU:---gres=gpu:h200:1}"
 TRAIN_GPU+=(--mem="${TRAIN_MEM:-128GB}")
 
