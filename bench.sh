@@ -2,10 +2,11 @@
 # Cube pose benchmark on Torch: the same start -> goal cube poses for every method (see bench/README.md).
 # Needs ./official.sh install cube (the authors' environment and Cube checkpoints). Run from the repo root.
 #
-#   ./bench.sh tasks              # GPU job: generate the task set (150 tasks: near / mid / far)
-#   ./bench.sh oracle             # GPU job: scripted expert with privileged state (upper reference)
-#   ./bench.sh random             # GPU job: random actions (floor)
-# Every job renders with MuJoCo through EGL, which needs the GPU driver, so even the short ones get a GPU.
+#   ./bench.sh tasks              # CPU job: generate the task set (150 tasks: near / mid / far)
+#   ./bench.sh oracle             # CPU job: scripted expert with privileged state (upper reference)
+#   ./bench.sh random             # CPU job: random actions (floor)
+# These only simulate and draw frames, so they render on the CPU (bench/cpu_gl.sh) and hold no GPU:
+# Torch cancels GPU jobs that leave the GPU idle.
 #   ./bench.sh jepa               # GPU jobs, one per seed: LeWM and H-JEPA 3-level released checkpoints
 #   ./bench.sh rollout <module:Class> [name]   # GPU job: any policy class through bench/harness.py
 #                                 #   (constructor arguments as JSON: POLICY_KWARGS='{"ckpt": "..."}')
@@ -22,12 +23,12 @@ EXPORT="ALL,TASKSET=${TASKSET:-cube_pose_v1},BUDGET=${BUDGET:-100},PER_BAND=${PE
 
 case "${1:-}" in
   tasks)
-    ID=$("${SUBMIT[@]}" --time="${TIME:-01:00:00}" --gres=gpu:1 --export="$EXPORT" bench/bench.slurm tasks)
+    ID=$("${SUBMIT[@]}" --time="${TIME:-01:00:00}" --export="$EXPORT" bench/bench.slurm tasks)
     echo "Submitted task generation ${ID%%;*}; preview: logs/bench/${TASKSET:-cube_pose_v1}_preview.png"
     echo "To queue work behind it: AFTER=${ID%%;*} ./bench.sh oracle|jepa"
     ;;
   oracle|random)
-    ID=$("${SUBMIT[@]}" --time="${TIME:-02:00:00}" --gres=gpu:1 --export="$EXPORT" bench/bench.slurm rollout "$1")
+    ID=$("${SUBMIT[@]}" --time="${TIME:-02:00:00}" --export="$EXPORT" bench/bench.slurm rollout "$1")
     echo "Submitted $1 rollouts: job ${ID%%;*}"
     ;;
   rollout)

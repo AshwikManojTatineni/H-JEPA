@@ -3,8 +3,9 @@
 # authors' code, against π0.5 fine-tuned on the same babbling, on the same tasks (see bench/README.md).
 # Needs ./official.sh install cube (the authors' environment). π0.5 also needs ./vla.sh setup. Run from the repo root.
 #
-#   ./iiwa.sh data                # GPU job: robot model, babbling (10,000 + 200 episodes), both task sets,
-#                                 #   scripted pusher + random actions on both
+#   ./iiwa.sh data                # CPU job (32 cores): robot model, babbling (10,000 + 200 episodes), both
+#                                 #   task sets, scripted pusher + random actions on both. It only simulates
+#                                 #   and draws frames, so it renders on the CPU and holds no GPU.
 #   ./iiwa.sh train [models]      # GPU jobs, one per model and seed: the authors' training (default lewm hjepa_l3)
 #   ./iiwa.sh eval [models]       # GPU job per seed: their planner on both task sets
 #   ./iiwa.sh pi05 convert        # CPU job: babbling -> goal-image LeRobot dataset + normalisation stats
@@ -42,7 +43,7 @@ submit() {  # after-job-ids(colon-separated or empty) time [sbatch options...] -
   echo "${id%%;*}"
 }
 
-data() { submit "$1" 05:00:00 --gres=gpu:1 --export="$EXPORT" bench/iiwa.slurm data; }
+data() { submit "$1" 05:00:00 --cpus-per-task="${DATA_CPUS:-32}" --mem=48GB --export="$EXPORT" bench/iiwa.slurm data; }
 train() {  # after models -> job ids
   local after=$1 ids=() m s; shift
   for m in "$@"; do for s in $SEEDS; do

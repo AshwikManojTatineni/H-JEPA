@@ -13,7 +13,7 @@
 
 # Cube pose benchmark jobs (normally submitted through ./bench.sh), in the container with the
 # authors' environment from ./official.sh install cube:
-#   sbatch bench/bench.slurm tasks                     # generate the task set (CPU)
+#   sbatch bench/bench.slurm tasks                     # generate the task set (CPU, bench/cpu_gl.sh)
 #   sbatch bench/bench.slurm rollout <policy>          # harness rollouts, e.g. oracle, random (CPU)
 #   sbatch --gres=gpu:1 bench/bench.slurm jepa <seed> <models...>   # their eval.py on the tasks (GPU)
 # Results: /scratch/$USER/hjepa_work/bench/results/<method>/; table: logs/bench/summary.md.
@@ -31,7 +31,7 @@ NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hjepa-bench-$SLURM_JOB_ID"
 mkdir -p "$NODE_TMP" "$BENCH/results" "${SLURM_SUBMIT_DIR}/logs/bench"
 export APPTAINER_TMPDIR="$NODE_TMP"
 trap 'rm -rf "$NODE_TMP"' EXIT
-NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv"  # MuJoCo renders through EGL, which comes with the GPU driver
+NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv"  # with a GPU MuJoCo renders through EGL; without, on the CPU
 
 apptainer exec $NV --containall \
   --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env TASKSET="${TASKSET:-cube_pose_v1}" \
@@ -43,7 +43,8 @@ apptainer exec $NV --containall \
 set -uo pipefail
 O=/workspace/official
 export PATH=$O/venv/bin:$PATH HOME=$O/userhome HJEPA_HOME=$O/home HF_HUB_OFFLINE=1 WANDB_MODE=disabled
-export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$O/repo:/workspace/run
+export PYTHONPATH=$O/repo:/workspace/run
+if nvidia-smi -L >/dev/null 2>&1; then export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl; else . /workspace/run/bench/cpu_gl.sh; fi
 python -c "import imageio_ffmpeg" 2>/dev/null || \
   UV_CACHE_DIR=$O/uv-cache $O/tools/bin/uv pip install -q --python $O/venv/bin/python imageio-ffmpeg || true
 cd $O/repo/h_jepa

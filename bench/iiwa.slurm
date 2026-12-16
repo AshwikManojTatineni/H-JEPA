@@ -12,9 +12,9 @@
 #SBATCH --error=logs/iiwa_%j.err
 
 # KUKA iiwa 14 cube pushing: H-JEPA and LeWM trained from scratch on motor babbling with the authors'
-# code, next to π0.5 (bench/vla.slurm with ROBOT=iiwa). Normally submitted through ./iiwa.sh; every
-# mode renders with MuJoCo through EGL, so every job gets a GPU:
-#   sbatch bench/iiwa.slurm data                      # robot model, babbling, task sets, oracle + random
+# code, next to π0.5 (bench/vla.slurm with ROBOT=iiwa). Normally submitted through ./iiwa.sh. Only the
+# modes that run a model get a GPU; the data job simulates and draws frames on the CPU (bench/cpu_gl.sh):
+#   sbatch bench/iiwa.slurm data                      # CPU: robot model, babbling, task sets, oracle + random
 #   sbatch bench/iiwa.slurm train <model> <seed>      # main_hjepa.py --config-name iiwa_<model> (resumes)
 #   sbatch bench/iiwa.slurm eval <seed> <models...>  # their eval.py on both task sets (TASKSETS=...)
 #   sbatch bench/iiwa.slurm rollout <taskset> <policy> [name]   # bench/harness.py with any policy
@@ -48,7 +48,8 @@ apptainer exec $NV --containall \
 set -uo pipefail
 O=/workspace/official B=/workspace/bench L=/workspace/run/logs/iiwa
 export PATH=$O/venv/bin:$PATH HOME=$O/userhome HJEPA_HOME=$O/home HF_HUB_OFFLINE=1 WANDB_MODE=disabled
-export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$O/repo:/workspace/run
+export PYTHONPATH=$O/repo:/workspace/run
+if nvidia-smi -L >/dev/null 2>&1; then export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl; else . /workspace/run/bench/cpu_gl.sh; fi
 export IIWA_XML=$B/iiwa_menagerie/kuka_iiwa_14/iiwa14.xml
 python -c "import imageio_ffmpeg" 2>/dev/null || \
   UV_CACHE_DIR=$O/uv-cache $O/tools/bin/uv pip install -q --python $O/venv/bin/python imageio-ffmpeg || true

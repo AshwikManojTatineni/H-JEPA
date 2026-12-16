@@ -52,14 +52,18 @@ The benchmark needs the authors' environment and the Cube checkpoints from
 
 | Command | What it does | Job | Time (estimate) |
 |---|---|---|---|
-| `./bench.sh tasks` | generate the 150 tasks and a preview image | GPU | ~10 min |
-| `./bench.sh oracle` | scripted expert on all tasks | GPU | ~15 min |
-| `./bench.sh random` | random actions on all tasks | GPU | ~30 min |
+| `./bench.sh tasks` | generate the 150 tasks and a preview image | CPU | ~10 min |
+| `./bench.sh oracle` | scripted expert on all tasks | CPU | ~15 min |
+| `./bench.sh random` | random actions on all tasks | CPU | ~30 min |
 | `./bench.sh jepa` | LeWM and H-JEPA 3-level, seeds 42/43/44, plus 4 videos per model for seed 42 | 3 GPU jobs | ~2–6 h each |
 | `./bench.sh summary` | table per method and band, written to `logs/bench/summary.md` | login node | seconds |
 
-Every benchmark job gets a GPU, even the short ones: MuJoCo renders through EGL, which comes with
-the GPU driver. `AFTER=<job id>` queues a job behind another one, for example the task generation.
+Jobs that only simulate and draw frames (task generation, scripted expert, random actions, iiwa
+babbling) run without a GPU: `bench/cpu_gl.sh` installs Mesa's software OpenGL once into
+`/scratch/$USER/hjepa_work/bench/mesa` (conda-forge `mesalib` below 25.1, which still has OSMesa) and
+MuJoCo draws with it. Torch cancels GPU jobs that leave the GPU idle, so only the jobs that run a model
+get one, and those render through EGL on their GPU. `AFTER=<job id>` queues a job behind another
+one, for example the task generation.
 
 Outputs:
 - Results: `/scratch/$USER/hjepa_work/bench/results/cube_pose_v1/<method>/`.
@@ -143,7 +147,7 @@ scored on the same tasks.
 
 | Command | What it does | Job | Time (estimate) |
 |---|---|---|---|
-| `./iiwa.sh data` | robot model, babbling (~62 GB h5), both task sets, scripted pusher and random on both | GPU | limit 5 h |
+| `./iiwa.sh data` | robot model, babbling (~62 GB h5), both task sets, scripted pusher and random on both | CPU (32 cores, `DATA_CPUS=...`) | limit 5 h |
 | `./iiwa.sh train [models]` | one job per model and seed (seed 42 by default, `SEEDS="42 43 44"` for more; models `lewm hjepa_l3`); 64 GB of RAM, `MEM=...` | GPU | limit 12 h; resubmitting resumes from the last checkpoint |
 | `./iiwa.sh eval [models]` | one job per seed, both task sets: their planner, plus 4 videos per set for seed 42 | GPU | limit 5 h (the Cube eval took 2–3 h) |
 | `./iiwa.sh pi05 convert` | hindsight-goal LeRobot dataset and normalisation stats (needs `./vla.sh setup` done once) | CPU | limit 12 h |
