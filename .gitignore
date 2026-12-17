@@ -5,4 +5,4 @@ __pycache__/
 *.egg-info/
 .venv/
 .pytest_cache/
-bench/iiwa/assets/
+bench/xemb/menagerie/

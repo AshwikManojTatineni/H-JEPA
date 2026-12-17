@@ -1,5 +1,4 @@
-"""π0.5 on the Cube pose benchmark, or on iiwa 14 pushing with VLA_ROBOT=iiwa, with openpi
-(github.com/Physical-Intelligence/openpi, Apache-2.0).
+"""π0.5 on the Cube pose benchmark with openpi (github.com/Physical-Intelligence/openpi, Apache-2.0).
 
 Runs in the openpi environment (openpi's scripts/ are imported from its repository):
     python /path/bench/vla/pi05_cube.py norm-stats                 # once per dataset
@@ -9,9 +8,7 @@ Runs in the openpi environment (openpi's scripts/ are imported from its reposito
 The config follows openpi's pi05_libero fine-tune, with Cube inputs: the camera image goes to the
 base camera slot, the goal image to the (left) wrist slot, the third slot is masked. State is the
 5-D proprioception from bench/vla_io.py; actions are the env's 5-D relative commands (already
-deltas, so no delta transform), predicted 10 at a time. With VLA_ROBOT=iiwa the same holds with the
-iiwa's 3-D tip state and 3-D actions; that config is named pi05_iiwa, so its norm stats and
-checkpoints sit apart from Cube's.
+deltas, so no delta transform), predicted 10 at a time.
 Paths: HF_LEROBOT_HOME (dataset), OPENPI_DATA_HOME (base weights, tokenizer), PI05_WORK (assets, checkpoints).
 """
 import argparse
@@ -23,7 +20,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from vla_io import ACTION_DIM, PROMPT, ROBOT  # noqa: E402
+from vla_io import ACTION_DIM, PROMPT  # noqa: E402
 
 from openpi import transforms as _transforms  # noqa: E402
 from openpi.models import model as _model  # noqa: E402
@@ -32,7 +29,7 @@ from openpi.training import config as _config  # noqa: E402
 from openpi.training import optimizer as _optimizer  # noqa: E402
 from openpi.training import weight_loaders  # noqa: E402
 
-REPO_ID = os.environ.get("CUBE_REPO_ID", {"cube": "local/cube_goal", "iiwa": "local/iiwa_push_goal"}[ROBOT])
+REPO_ID = os.environ.get("CUBE_REPO_ID", "local/cube_goal")
 WORK = pathlib.Path(os.environ.get("PI05_WORK", "."))
 
 
@@ -89,7 +86,7 @@ def make_config(exp="run1", steps=20_000, batch=64, lr=5e-5, smoke=False):
     model = pi0_config.Pi0Config(pi05=True, action_horizon=10, discrete_state_input=False,
                                  **(dict(paligemma_variant="dummy", action_expert_variant="dummy") if smoke else {}))
     return _config.TrainConfig(
-        name=f"pi05_{ROBOT}_smoke" if smoke else f"pi05_{ROBOT}",
+        name="pi05_cube_smoke" if smoke else "pi05_cube",
         exp_name=exp,
         model=model,
         data=CubeDataConfig(repo_id=REPO_ID, base_config=_config.DataConfig(prompt_from_task=True)),

@@ -1,4 +1,4 @@
-"""Benchmark table (Cube pose, or an iiwa 14 task set): success rate per method and band, mean +- SE over seeds.
+"""Benchmark table (Cube pose, or a Cube task set rebuilt for another arm): success rate per method and band, mean +- SE over seeds.
 
 Reads <root>/<method>[_s<seed>]/episodes.jsonl (bench/harness.py) or metrics.yaml (the authors'
 eval.py, whose episode_successes follow the task order) and the task list <tasks>.json for bands.
@@ -76,12 +76,10 @@ for method, rs in sorted(runs.items(), key=lambda kv: list(NAMES).index(kv[0]) i
         row.append(mean_se([100 * sum(s[i] for i in idx) / len(idx) for s, _ in rs]))
     lines.append("| " + " | ".join(row) + " |")
 
-if info.get("env") == "iiwa" and info.get("kind") == "offset":
-    about = (f"KUKA iiwa 14 pushing, {info['benchmark']}: start and goal are frames 25 steps apart in held-out "
-             f"babbling, budget {info['eval_budget']} steps. Success: cube within 4 cm of the goal position.")
-elif info.get("env") == "iiwa":
-    about = (f"KUKA iiwa 14 pushing, {info['benchmark']}: bands are start-to-goal distances near 4-8 cm, mid 8-15 cm, "
-             f"far 15-25 cm, budget {info['eval_budget']} steps. Success: cube within 4 cm of the goal position.")
+if info.get("arm"):  # a task set rebuilt for another arm (bench/xemb/make_tasks.py)
+    about = (f"Cube with the {info['arm']} arm (tasks rebuilt from {info['source']}, budget {info['eval_budget']} steps; "
+             f"{len(info.get('dropped', []))} source tasks the arm cannot reach left out). Success: cube within 4 cm "
+             "of the goal (the environment's own test).")
 else:
     about = ("Cube pose benchmark. Bands are start-to-goal distances: near 6-10 cm, mid 10-20 cm, far 20-35 cm. "
              "Success: cube within 4 cm of the goal (the environment's own test).")

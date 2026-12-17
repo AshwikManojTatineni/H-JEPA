@@ -1,0 +1,141 @@
+#!/bin/bash
+
+#SBATCH --requeue
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=32GB
+#SBATCH --time=04:00:00
+#SBATCH --mail-type=END,FAIL
+#SBATCH --account=torch_pr_742_tandon_advanced
+#SBATCH --output=logs/xemb_%j.out
+#SBATCH --error=logs/xemb_%j.err
+
+# Cross-embodiment: the released Cube H-JEPA / LeWM weights, frozen, on other arms (docs/cross_embodiment.md).
+# Normally submitted through ./xemb.sh. Only the jobs that run a model get a GPU; the others simulate and
+# draw frames on the CPU (bench/cpu_gl.sh):
+#   sbatch bench/xemb.slurm setup                 # CPU: MuJoCo Menagerie (iiwa 14, Panda) at a pinned commit
+#   sbatch bench/xemb.slurm tasks                 # CPU: rebuild both Cube task sets for every arm, tracking check
+#   sbatch bench/xemb.slurm refs                  # CPU: scripted expert and random actions, every arm and set
+#   sbatch --gres=gpu:1 bench/xemb.slurm jepa <arm> <seed> [models]   # their eval.py, both sets
+# π0.5 runs through bench/vla.slurm with ARM=<arm> (./xemb.sh pi05). Results: bench/results/xemb_<set>_<arm>/.
+set -euo pipefail
+
+MODE=${1:?mode}
+shift
+WORK="/scratch/$USER/hjepa_work"
+OFF="$WORK/official"
+BENCH="$WORK/bench"
+SIF_IMAGE="$WORK/pytorch_${HJEPA_IMAGE_TAG:-25.01-py3}.sif"
+MENAGERIE_COMMIT="${MENAGERIE_COMMIT:-c78175e250ba36b0c131b8886bdce64eb77bb22a}"  # mujoco_menagerie (BSD-3 / Apache-2.0)
+[ -f "$OFF/venv/pyvenv.cfg" ] || { echo "Missing $OFF/venv; run ./official.sh install cube first." >&2; exit 1; }
+
+NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hjepa-xemb-$SLURM_JOB_ID"
+mkdir -p "$NODE_TMP" "$BENCH/results" "${SLURM_SUBMIT_DIR}/logs/xemb"
+export APPTAINER_TMPDIR="$NODE_TMP"
+trap 'rm -rf "$NODE_TMP"' EXIT
+NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name,memory.total --format=csv
+
+apptainer exec $NV --containall \
+  --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env COMMIT="$MENAGERIE_COMMIT" \
+  --env VIDEOS="${VIDEOS:-4}" --env CPUS="${SLURM_CPUS_PER_TASK:-8}" --env ARMS="${ARMS:-ur5e iiwa14 panda}" \
+  -B "$OFF:/workspace/official:rw" -B "$BENCH:/workspace/bench:rw" \
+  -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" -B "$NODE_TMP:/tmp:rw" \
+  "$SIF_IMAGE" bash -c '
+set -uo pipefail
+O=/workspace/official B=/workspace/bench L=/workspace/run/logs/xemb
+export PATH=$O/venv/bin:$PATH HOME=$O/userhome HJEPA_HOME=$O/home HF_HUB_OFFLINE=1 WANDB_MODE=disabled
+export PYTHONPATH=$O/repo:/workspace/run XEMB_MENAGERIE=$B/menagerie
+if nvidia-smi -L >/dev/null 2>&1; then export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl; else . /workspace/run/bench/cpu_gl.sh; fi
+python -c "import imageio_ffmpeg" 2>/dev/null || \
+  UV_CACHE_DIR=$O/uv-cache $O/tools/bin/uv pip install -q --python $O/venv/bin/python imageio-ffmpeg || true
+cd $O/repo/h_jepa
+set -- $ARGS
+OFFICIAL=$O/repo/h_jepa/assets/eval_trajs/ogbench/goal_offset_20_pickup_val.pt
+POSE=$B/cube_pose_v1.pt
+budget() { python -c "import json; print(json.load(open(\"$B/$1.json\"))[\"eval_budget\"])"; }
+ntasks() { python -c "import json; print(len(json.load(open(\"$B/$1.json\"))[\"tasks\"]))"; }
+tables() {  # per-set tables and the cross-arm table
+  for f in $B/xemb_*_*.json; do ts=$(basename $f .json)
+    [ -d $B/results/$ts ] && python /workspace/run/bench/summary.py --root $B/results/$ts --tasks $f --out $L/${ts}_summary.md >/dev/null 2>&1
+  done
+  python /workspace/run/bench/xemb/summary.py --bench $B --out $L/summary.md >/dev/null || true
+}
+
+case $MODE in
+setup)
+  if [ ! -f $B/menagerie/franka_emika_panda/panda_nohand.xml ] || [ ! -f $B/menagerie/kuka_iiwa_14/iiwa14.xml ]; then
+    rm -rf $B/menagerie
+    git clone -q --filter=blob:none --no-checkout https://github.com/google-deepmind/mujoco_menagerie.git $B/menagerie
+    git -C $B/menagerie sparse-checkout set kuka_iiwa_14 franka_emika_panda
+    git -C $B/menagerie checkout -q "$COMMIT" || exit 1
+  fi
+  git -C $B/menagerie log --format="menagerie: %h %cd" -1
+  [ -f $OFFICIAL ] || { echo "Missing $OFFICIAL: run ./official.sh install cube" >&2; exit 1; }
+  [ -f $POSE ] || echo "Note: $POSE missing (./bench.sh tasks makes it); only the official set will be rebuilt."
+  python -c "import bench.xemb.env as X; [print(a, X.arm_xml(a)) for a in X.ARMS if a != \"ur5e\"]" || exit 1 ;;
+tasks)
+  # Rebuild both sets for every arm (in parallel), then check the arms follow commands like the UR5e.
+  pids=()
+  for arm in $ARMS; do
+    python /workspace/run/bench/xemb/make_tasks.py --src $OFFICIAL --arm $arm --budget 30 \
+      --out $B/xemb_official_$arm.pt --preview $L/xemb_official_${arm}_preview.png > $L/tasks_official_$arm.log 2>&1 & pids+=($!)
+    if [ -f $POSE ]; then
+      python /workspace/run/bench/xemb/make_tasks.py --src $POSE --arm $arm --budget 100 \
+        --out $B/xemb_pose_$arm.pt --preview $L/xemb_pose_${arm}_preview.png > $L/tasks_pose_$arm.log 2>&1 & pids+=($!)
+    fi
+  done
+  failed=0; for p in "${pids[@]}"; do wait $p || failed=1; done
+  tail -n1 $L/tasks_*.log
+  cp $B/xemb_*_*.json $L/ 2>/dev/null || true
+  python /workspace/run/bench/xemb/check_tracking.py --arms $ARMS --compare --out $L/tracking.json || failed=1
+  exit $failed ;;
+refs)
+  # Scripted expert (true poses, same 5-D commands) and random actions, every arm and set, in parallel.
+  pids=()
+  for f in $B/xemb_*_*.pt; do ts=$(basename $f .pt); arm=${ts##*_}
+    for pol in oracle random; do
+      rm -rf $B/results/$ts/$pol
+      python /workspace/run/bench/harness.py --arm $arm --tasks $f --policy $pol --budget $(budget $ts) \
+        --video $VIDEOS --out $B/results/$ts/$pol > $L/refs_${ts}_$pol.log 2>&1 & pids+=($!)
+      while [ $(jobs -rp | wc -l) -ge $CPUS ]; do sleep 5; done
+    done
+  done
+  failed=0; for p in "${pids[@]}"; do wait $p || failed=1; done
+  for f in $B/xemb_*_*.pt; do ts=$(basename $f .pt)
+    for pol in oracle random; do
+      mkdir -p $L/videos/$ts/$pol && cp -r $B/results/$ts/$pol/videos/. $L/videos/$ts/$pol/ 2>/dev/null
+      echo "$ts $pol: $(tail -n1 $L/refs_${ts}_$pol.log | cut -c1-160)"
+    done
+  done
+  tables; exit $failed ;;
+jepa)
+  arm=${1:?arm}; seed=${2:?seed}; shift 2
+  nvidia-smi --query-gpu=name,memory.total --format=csv || true
+  failed=""
+  for ts in xemb_official_$arm xemb_pose_$arm; do
+    [ -f $B/$ts.pt ] || continue
+    n=$(ntasks $ts); bud=$(budget $ts)
+    for model in ${*:-lewm hjepa_l3}; do
+      case $model in lewm) plan=flat ;; *_l*) plan=l${model##*_l} ;; *) echo "unknown model $model"; continue ;; esac
+      ckpt=$HJEPA_HOME/ckpts/cube/cube_$model/seed$seed/cube_${model}_object.ckpt
+      out=$B/results/$ts/${model}_s$seed
+      if [ -f "$out/metrics.yaml" ]; then echo "== $model seed $seed $ts: done already, skipped"; else
+        echo "== $model seed $seed on $arm: $n tasks of $ts, budget $bud ($(date +%H:%M))"
+        python eval.py --config-name "cube_$plan" seed="$seed" policy="$ckpt" \
+          world.env_name="bench.xemb.env:swm/XembCube-$arm-v0" load_eval_trajs_path=$B/$ts.pt \
+          eval.num_eval="$n" eval.eval_budget="$bud" eval.goal_offset_steps=1 output.dir="$out" \
+          || { failed="$failed $model/$ts"; continue; }
+      fi
+      if [ "$VIDEOS" -gt 0 ] && [ "$seed" = 42 ]; then
+        python /workspace/run/scripts/official_video.py --env cube --model "$model" --seed "$seed" --tasks "$VIDEOS" \
+          --tag "$ts" --out $L/videos world.env_name="bench.xemb.env:swm/XembCube-$arm-v0" \
+          load_eval_trajs_path=$B/$ts.pt eval.eval_budget="$bud" eval.goal_offset_steps=1 || true
+      fi
+    done
+  done
+  tables
+  [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; } ;;
+*) echo "unknown mode $MODE" >&2; exit 1 ;;
+esac
+'
