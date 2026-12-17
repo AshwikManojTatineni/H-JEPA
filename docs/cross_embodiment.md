@@ -221,7 +221,8 @@ results are in.
 | Latent shift | does the frozen encoder see the arm? | done; results in section 12 |
 | Round 2 | H-JEPA fine-tuned on the Franka; B with a babbled body model | implemented (section 13); Torch runs pending |
 | Gripper tracker | camera gripper estimate replacing B's noisy true-pose sensor | planned, with C |
-| C | randomized arms, teachers, student | deferred |
+| C | randomized arms, teachers, student | after round 2 |
+| Frozen foundation encoder (Path A) | H-JEPA's levels on a frozen DINOv2 / SigLIP 2 encoder instead of its own ViT-Tiny; first a latent-shift pre-screen of both encoders (no training), then a full UR5e retrain if it passes | after C |
 
 ## 12. Round 1 results (seed 42, official Cube tasks, success %)
 
