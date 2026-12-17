@@ -18,6 +18,7 @@
 #   sbatch bench/xemb.slurm tasks                 # CPU: rebuild both Cube task sets for every arm, tracking check
 #   sbatch bench/xemb.slurm refs                  # CPU: scripted expert and random actions, every arm and set
 #   sbatch --gres=gpu:1 bench/xemb.slurm jepa <arm> <seed> [models]   # their eval.py, both sets
+#   sbatch bench/xemb.slurm shift                 # CPU: latent-shift check (does the encoder see the arm?)
 # π0.5 runs through bench/vla.slurm with ARM=<arm> (./xemb.sh pi05). Results: bench/results/xemb_<set>_<arm>/.
 set -euo pipefail
 
@@ -38,7 +39,7 @@ NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name
 
 apptainer exec $NV --containall \
   --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env COMMIT="$MENAGERIE_COMMIT" \
-  --env VIDEOS="${VIDEOS:-4}" --env CPUS="${SLURM_CPUS_PER_TASK:-8}" --env ARMS="${ARMS:-ur5e iiwa14 panda}" \
+  --env VIDEOS="${VIDEOS:-4}" --env SCENES="${SCENES:-300}" --env PERTURBED="${PERTURBED:-100}" --env CPUS="${SLURM_CPUS_PER_TASK:-8}" --env ARMS="${ARMS:-ur5e iiwa14 panda}" \
   -B "$OFF:/workspace/official:rw" -B "$BENCH:/workspace/bench:rw" \
   -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" -B "$NODE_TMP:/tmp:rw" \
   "$SIF_IMAGE" bash -c '
@@ -136,6 +137,10 @@ jepa)
   done
   tables
   [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; } ;;
+shift)
+  python /workspace/run/bench/xemb/latent_shift.py --ckpt_root $HJEPA_HOME/ckpts/cube \
+    --scenes ${SCENES:-300} --perturbed ${PERTURBED:-100} \
+    --out $L/latent_shift.json --preview $L/latent_shift_preview.png ;;
 *) echo "unknown mode $MODE" >&2; exit 1 ;;
 esac
 '

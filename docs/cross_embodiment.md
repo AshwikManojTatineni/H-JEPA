@@ -193,7 +193,7 @@ Results of the local checks (Windows, CPU) are given after each item; the Torch 
    With the Menagerie gains the new arms lagged more (31.9 and 31.1 mm); with an iiwa wrist as stiff as
    its big joints the expert solved 4 of 15 tasks.
 3. **Where a drop comes from:** for the same scene, how far H-JEPA's level-1 latent moves when only the
-   arm is swapped (`bench/xemb/latent_shift.py`, planned), against how far it moves for a 1 cm cube
+   arm is swapped (`bench/xemb/latent_shift.py`, `./xemb.sh shift`), against how far it moves for a 1 cm cube
    shift. A large arm-swap shift points at vision; a small one with a failing planner points at the
    arm's physics.
 4. For B and C: the tracker's error on unseen arms, and the expert's success through each layer.
