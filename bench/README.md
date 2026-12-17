@@ -125,4 +125,9 @@ and phases: [docs/cross_embodiment.md](../docs/cross_embodiment.md).
 | `./xemb.sh jepa [arm]` | LeWM and H-JEPA 3-level (released, seed 42), both sets, 4 videos each | GPU, one per arm | 2–3 h |
 | `./xemb.sh pi05 [arm] [exp]` | π0.5 Cube fine-tune (exp `small` by default), both sets | GPU, one per arm | 1–3 h |
 | `./xemb.sh all` | all of the above in order (9 jobs) | | |
+| `./xemb.sh shift` | latent-shift check: does the frozen encoder see the arm? (`logs/xemb/latent_shift.md`) | CPU | under 1 h |
+| `./xemb.sh ftdata` | OGBench scripted expert recorded on the Franka, 2,000 episodes | CPU (32 cores) | 1–5 h |
+| `./xemb.sh finetune` | released H-JEPA 3-level fine-tuned on that data (`FT_SMOKE=1`: 20 steps first) | GPU | up to 8 h |
+| `./xemb.sh selfmodel` | each arm fits a body model from motor babbling; scripted expert through it | CPU | 1–2 h |
+| `./xemb.sh round2` | the three above, then per arm: released and fine-tuned H-JEPA through A and B | GPU, one per arm | up to 9 h |
 | `./xemb.sh summary` | `logs/xemb/summary.md`: every method on every arm, on the tasks all arms can do | login node | seconds |

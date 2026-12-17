@@ -19,6 +19,10 @@
 #   sbatch bench/xemb.slurm refs                  # CPU: scripted expert and random actions, every arm and set
 #   sbatch --gres=gpu:1 bench/xemb.slurm jepa <arm> <seed> [models]   # their eval.py, both sets
 #   sbatch bench/xemb.slurm shift                 # CPU: latent-shift check (does the encoder see the arm?)
+#   sbatch bench/xemb.slurm ftdata                # CPU: scripted-expert Cube data recorded on the Franka
+#   sbatch --gres=gpu:1 bench/xemb.slurm finetune <seed>  # GPU: released H-JEPA fine-tuned on that data
+#   sbatch bench/xemb.slurm selfmodel             # CPU: motor-babbling body model per arm, expert through it
+# LOW="known selfmodel" makes jepa run the arm IK (A), the babbled body model (B), or both.
 # π0.5 runs through bench/vla.slurm with ARM=<arm> (./xemb.sh pi05). Results: bench/results/xemb_<set>_<arm>/.
 set -euo pipefail
 
@@ -40,13 +44,14 @@ NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name
 apptainer exec $NV --containall \
   --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env COMMIT="$MENAGERIE_COMMIT" \
   --env VIDEOS="${VIDEOS:-4}" --env SCENES="${SCENES:-300}" --env PERTURBED="${PERTURBED:-100}" --env CPUS="${SLURM_CPUS_PER_TASK:-8}" --env ARMS="${ARMS:-ur5e iiwa14 panda}" \
+  --env LOW="${LOW:-known}" --env FT_ARM="${FT_ARM:-panda}" --env EPISODES="${EPISODES:-2000}" --env FT_SMOKE="${FT_SMOKE:-0}" \
   -B "$OFF:/workspace/official:rw" -B "$BENCH:/workspace/bench:rw" \
   -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" -B "$NODE_TMP:/tmp:rw" \
   "$SIF_IMAGE" bash -c '
 set -uo pipefail
 O=/workspace/official B=/workspace/bench L=/workspace/run/logs/xemb
 export PATH=$O/venv/bin:$PATH HOME=$O/userhome HJEPA_HOME=$O/home HF_HUB_OFFLINE=1 WANDB_MODE=disabled
-export PYTHONPATH=$O/repo:/workspace/run XEMB_MENAGERIE=$B/menagerie
+export PYTHONPATH=$O/repo:/workspace/run XEMB_MENAGERIE=$B/menagerie XEMB_SELFMODEL_DIR=$B/selfmodel
 if nvidia-smi -L >/dev/null 2>&1; then export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl; else . /workspace/run/bench/cpu_gl.sh; fi
 python -c "import imageio_ffmpeg" 2>/dev/null || \
   UV_CACHE_DIR=$O/uv-cache $O/tools/bin/uv pip install -q --python $O/venv/bin/python imageio-ffmpeg || true
@@ -114,26 +119,30 @@ jepa)
   arm=${1:?arm}; seed=${2:?seed}; shift 2
   nvidia-smi --query-gpu=name,memory.total --format=csv || true
   failed=""
+  for low in $LOW; do  # known: the arm IK (A); selfmodel: its babbled body model (B)
+  SUF=""; TAG=""; [ "$low" = selfmodel ] && SUF="-selfmodel" TAG="_selfmodel"
   for ts in xemb_official_$arm xemb_pose_$arm; do
     [ -f $B/$ts.pt ] || continue
     n=$(ntasks $ts); bud=$(budget $ts)
     for model in ${*:-lewm hjepa_l3}; do
-      case $model in lewm) plan=flat ;; *_l*) plan=l${model##*_l} ;; *) echo "unknown model $model"; continue ;; esac
+      if [ "$model" = lewm ]; then plan=flat; elif [[ $model =~ _l([0-9]+) ]]; then plan=l${BASH_REMATCH[1]}; else echo "unknown model $model"; continue; fi
       ckpt=$HJEPA_HOME/ckpts/cube/cube_$model/seed$seed/cube_${model}_object.ckpt
-      out=$B/results/$ts/${model}_s$seed
+      [ -f "$ckpt" ] || { echo "== $model: no checkpoint at $ckpt, skipped"; failed="$failed $model(missing)"; continue; }
+      out=$B/results/$ts/${model}${TAG}_s$seed
       if [ -f "$out/metrics.yaml" ]; then echo "== $model seed $seed $ts: done already, skipped"; else
-        echo "== $model seed $seed on $arm: $n tasks of $ts, budget $bud ($(date +%H:%M))"
+        echo "== $model seed $seed on $arm ($low low level): $n tasks of $ts, budget $bud ($(date +%H:%M))"
         python eval.py --config-name "cube_$plan" seed="$seed" policy="$ckpt" \
-          world.env_name="bench.xemb.env:swm/XembCube-$arm-v0" load_eval_trajs_path=$B/$ts.pt \
+          world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" load_eval_trajs_path=$B/$ts.pt \
           eval.num_eval="$n" eval.eval_budget="$bud" eval.goal_offset_steps=1 output.dir="$out" \
           || { failed="$failed $model/$ts"; continue; }
       fi
       if [ "$VIDEOS" -gt 0 ] && [ "$seed" = 42 ]; then
         python /workspace/run/scripts/official_video.py --env cube --model "$model" --seed "$seed" --tasks "$VIDEOS" \
-          --tag "$ts" --out $L/videos world.env_name="bench.xemb.env:swm/XembCube-$arm-v0" \
+          --tag "$ts$TAG" --out $L/videos world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" \
           load_eval_trajs_path=$B/$ts.pt eval.eval_budget="$bud" eval.goal_offset_steps=1 || true
       fi
     done
+  done
   done
   tables
   [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; } ;;
@@ -141,6 +150,40 @@ shift)
   python /workspace/run/bench/xemb/latent_shift.py --ckpt_root $HJEPA_HOME/ckpts/cube \
     --scenes ${SCENES:-300} --perturbed ${PERTURBED:-100} \
     --out $L/latent_shift.json --preview $L/latent_shift_preview.png ;;
+ftdata)
+  # OGBench scripted Cube expert recorded through the arm (scenario A), into the training data folder.
+  python /workspace/run/bench/xemb/collect.py --arm $FT_ARM --out_dir $HJEPA_HOME --name xemb_cube_$FT_ARM \
+    --episodes $EPISODES --val 100 --workers $CPUS || exit 1
+  cp $HJEPA_HOME/xemb_cube_${FT_ARM}_report.json $L/ ;;
+finetune)
+  # The released H-JEPA 3-level, trained further on that data with main_hjepa.py of the authors.
+  seed=${1:-42}
+  nvidia-smi --query-gpu=name,memory.total --format=csv || true
+  cp /workspace/run/bench/xemb/config/train/*.yaml $O/repo/h_jepa/config/train/
+  extra=""
+  [ "$FT_SMOKE" = 1 ] && extra="trainer.max_epochs=1 +trainer.limit_train_batches=20 +trainer.limit_val_batches=2 subdir=xemb_smoke/ft_$FT_ARM num_workers=4"
+  XEMB_INIT_CKPT=$HJEPA_HOME/ckpts/cube/cube_hjepa_l3/seed$seed/cube_hjepa_l3_object.ckpt \
+    python /workspace/run/bench/xemb/finetune.py --config-name cube_hjepa_l3_ft_$FT_ARM seed=$seed $extra || exit 1
+  ls -la $HJEPA_HOME/ckpts/${extra:+xemb_smoke/ft_$FT_ARM}${extra:-cube/cube_hjepa_l3_ft_$FT_ARM/seed$seed} ;;
+selfmodel)
+  # Each arm babbles and fits its own body model; then the scripted expert drives every arm through it.
+  mkdir -p $B/selfmodel
+  for arm in $ARMS; do
+    python /workspace/run/bench/xemb/selfmodel.py --arm $arm --out $B/selfmodel/selfmodel_$arm.npz || exit 1
+    cp $B/selfmodel/selfmodel_$arm.json $L/
+  done
+  pids=()
+  for f in $B/xemb_*_*.pt; do ts=$(basename $f .pt); arm=${ts##*_}
+    rm -rf $B/results/$ts/oracle_selfmodel
+    python /workspace/run/bench/harness.py --arm $arm --low_level selfmodel --tasks $f --policy oracle \
+      --budget $(budget $ts) --video 2 --out $B/results/$ts/oracle_selfmodel > $L/refs_${ts}_oracle_selfmodel.log 2>&1 & pids+=($!)
+    while [ $(jobs -rp | wc -l) -ge $CPUS ]; do sleep 5; done
+  done
+  failed=0; for p in "${pids[@]}"; do wait $p || failed=1; done
+  for f in $B/xemb_*_*.pt; do ts=$(basename $f .pt)
+    echo "$ts expert through the body model: $(tail -n1 $L/refs_${ts}_oracle_selfmodel.log | cut -c1-160)"
+  done
+  tables; exit $failed ;;
 *) echo "unknown mode $MODE" >&2; exit 1 ;;
 esac
 '

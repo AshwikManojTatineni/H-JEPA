@@ -12,8 +12,13 @@ floor and the gripper changes:
     iiwa14   KUKA LBR iiwa 14 from MuJoCo Menagerie
     panda    Franka Emika Panda from MuJoCo Menagerie (arm without its hand)
 
-Low-level layer, scenario A (known kinematics): OGBench's own `set_control`, whose differential IK is
-built from the attached arm's model file instead of the UR5e's. The arm keeps the MJCF namespace
+Low-level layer (the only part that changes between scenarios):
+  low_level="known"      scenario A: OGBench's own `set_control`, whose differential IK is built from the
+                         attached arm's model file instead of the UR5e's.
+  low_level="selfmodel"  scenario B: the same controller, but the gripper's current pose and the IK come
+                         from the body model the arm fitted from its own motor babbling
+                         (bench/xemb/selfmodel.py), read from XEMB_SELFMODEL_DIR/selfmodel_<arm>.npz.
+                         Registered as swm/XembCube-<arm>-selfmodel-v0. The arm keeps the MJCF namespace
 "ur5e" so the authors' code finds the gripper ("ur5e/robotiq/...") and the flange site whatever arm
 is attached; the arm itself is the one loaded.
 
@@ -82,11 +87,20 @@ def arm_xml(arm):
 class XembCubeEnv(CubeEnv):
     """swm's CubeEnv with the arm chosen by `arm`; everything else unchanged."""
 
-    def __init__(self, arm="ur5e", *args, **kwargs):
+    def __init__(self, arm="ur5e", low_level="known", *args, **kwargs):
         if arm not in ARMS:
             raise ValueError(f"arm={arm!r}: one of {sorted(ARMS)}")
-        self._arm = arm
+        if low_level not in ("known", "selfmodel"):
+            raise ValueError(f"low_level={low_level!r}: known or selfmodel")
+        self._arm, self._low_level = arm, low_level
         super().__init__(*args, **kwargs)
+        if low_level == "selfmodel":
+            from bench.xemb.selfmodel import BodyModel
+            path = os.path.join(os.environ.get("XEMB_SELFMODEL_DIR", os.path.join(HERE, "selfmodel")),
+                                f"selfmodel_{arm}.npz")
+            if not os.path.isfile(path):
+                raise FileNotFoundError(f"{path} missing: run ./xemb.sh selfmodel (or set XEMB_SELFMODEL_DIR)")
+            self._body = BodyModel.load(path)
         if arm != "ur5e":
             # OGBench builds its IK from the bare UR5e file; do the same with the attached arm's file. During
             # episodes the IK is OGBench's as is: it starts from the current joint angles every step. To place
@@ -178,6 +192,37 @@ class XembCubeEnv(CubeEnv):
         self._T_pa = pinch_pose.inverse() @ attach_pose
         self.post_compilation_objects()
 
+    def initialize_arm(self):
+        """Start pose for data collection (swm's sampling: a random gripper position from the variation
+        space, pointing down, random yaw). The new arms are placed by the limit-aware IK used for tasks."""
+        if self._arm == "ur5e":
+            return super().initialize_arm()
+        from ogbench.manipspace import lie
+        pos = np.asarray(self.variation_space["agent"]["ee_start_position"].value, float)
+        yaw = self.np_random.uniform(-np.pi, np.pi)
+        rot = (lie.SO3.from_z_radians(yaw) @ self._effector_down_rotation).as_matrix()
+        self.place_gripper(pos, rot, self._data.qpos[self._gripper_qpos_ids()].copy())
+
+    def set_control(self, action):
+        """Scenario A: OGBench's. Scenario B: the same steps with the gripper pose from the fitted body
+        model of the joint encoders, and the fitted model's IK (to the pinch point directly)."""
+        if self._low_level == "known":
+            return super().set_control(action)
+        from ogbench.manipspace import lie
+        action = self.unnormalize_action(action)
+        a_pos, a_ori, a_gripper = action[:3], action[3], action[4]
+        q = self._data.qpos[self._arm_joint_ids].copy()  # joint encoders
+        T = self._body.fk(q)
+        effector_yaw = lie.SO3.from_matrix(T[:3, :3]).compute_yaw_radians()
+        gripper_opening = np.clip(self._data.qpos[self._gripper_opening_joint_id] / 0.8, 0, 1)
+        target_pos = np.clip(T[:3, 3] + a_pos, *self._workspace_bounds)
+        target_ori = (lie.SO3.from_z_radians(a_ori) @ lie.SO3.from_z_radians(effector_yaw)
+                      @ self._effector_down_rotation.inverse())
+        yaw = np.clip(target_ori.compute_yaw_radians(), -np.pi, np.pi)
+        target_rot = (lie.SO3.from_z_radians(yaw) @ self._effector_down_rotation).as_matrix()
+        self._data.ctrl[self._arm_actuator_ids] = self._body.ik(target_pos, target_rot, q)
+        self._data.ctrl[self._gripper_actuator_ids] = 255.0 * np.clip(gripper_opening + a_gripper, 0.0, 1.0)
+
     # --- helpers for task rebuilding and checks -------------------------------------------------
     def gripper_pose(self):
         """Pinch point position, yaw (as OGBench reports it) and the gripper's joint angles."""
@@ -262,3 +307,5 @@ def _has_joint(model, name):
 
 for _arm in ARMS:
     register(id=f"swm/XembCube-{_arm}-v0", entry_point="bench.xemb.env:XembCubeEnv", kwargs={"arm": _arm})
+    register(id=f"swm/XembCube-{_arm}-selfmodel-v0", entry_point="bench.xemb.env:XembCubeEnv",
+             kwargs={"arm": _arm, "low_level": "selfmodel"})

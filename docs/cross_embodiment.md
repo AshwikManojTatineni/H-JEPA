@@ -217,11 +217,62 @@ results are in.
 
 | Phase | Content | Status |
 |---|---|---|
-| A | arm-swappable Cube scene, scenario A, task rebuilding, jobs | implemented, checked locally; Torch runs pending |
-| B | gripper tracker, joint-space babbling, fitted body model | planned |
-| C | randomized arms, teachers, student | planned, after A's results |
+| A | arm-swappable Cube scene, scenario A, task rebuilding, jobs | done; results in section 12 |
+| Latent shift | does the frozen encoder see the arm? | done; results in section 12 |
+| Round 2 | H-JEPA fine-tuned on the Franka; B with a babbled body model | implemented (section 13); Torch runs pending |
+| Gripper tracker | camera gripper estimate replacing B's noisy true-pose sensor | planned, with C |
+| C | randomized arms, teachers, student | deferred |
 
-## 12. Replaced work
+## 12. Round 1 results (seed 42, official Cube tasks, success %)
+
+| | UR5e | iiwa 14 | Franka |
+|---|---|---|---|
+| Scripted expert (A) | 100 | 98 | 100 |
+| H-JEPA 3-level, released | 50 | 0 | 2 |
+| LeWM, released | 20 | 0 | 4 |
+| π0.5 fine-tuned on UR5e Cube | 0 | 2 | 13 |
+
+The control path works on every arm; the frozen planners do not transfer. The latent-shift check
+(`logs/xemb/latent_shift.md`) shows the Franka moves H-JEPA's latent as much as a 4 cm cube move, the
+iiwa about as much as a 1 cm move, and LeWM's latent hardly at all, yet LeWM also fails: one arm in the
+training data leaves both the encoder's response to a new arm and the predictor's model of how
+commands move the image untested.
+
+## 13. Round 2: fine-tuning on one new arm, and a babbled body model
+
+Question: does H-JEPA recover on a new arm after seeing that arm's data, as π0.5 does after fine-tuning,
+and does it matter whether the low-level layer knows the arm's model file?
+
+**Fine-tune (Franka).** `bench/xemb/collect.py` records OGBench's scripted Cube expert (the policy behind
+the paper's Cube data, with its per-episode action noise) through the Franka in the same scene, scenario A
+low level: 2,000 training and 100 validation episodes of 200 steps, in the LeWM Cube file layout.
+`bench/xemb/finetune.py` runs the authors' `main_hjepa.py` with
+`bench/xemb/config/train/cube_hjepa_l3_ft_panda.yaml` (their `cube_hjepa_l3` with the Franka data, the
+Franka's 30-number state layout and 4 epochs), after loading the released UR5e weights into the model it
+builds. Output: `ckpts/cube/cube_hjepa_l3_ft_panda/seed42/`, the same layout as the released models.
+
+**B: babbled body model.** `bench/xemb/selfmodel.py`. Each arm moves its own joints, first one at a
+time, then 500 random poses, and its gripper pose is measured. In this round the sensor is the
+simulator's true pose plus noise (1 mm, 0.3°), standing in for the camera gripper tracker. A
+product-of-exponentials chain (one screw axis per encoder) is fitted: each axis starts from its own
+one-joint wiggles, then all are refined together by least squares. The low-level layer is OGBench's
+controller with the gripper's current pose and the IK from this model (`low_level="selfmodel"` in
+`env.py`); nothing reads the arm's model file. Local checks on the Franka: held-out gripper error 0.34 mm
+and 0.08° from 190 babbled poses; tracking 28.1 mm through the body model against 28.3 mm with the model
+file; scripted expert 20 of 20 official tasks either way. UR5e: 0.33 mm.
+
+**Evaluation matrix** (`./xemb.sh round2`): released and fine-tuned H-JEPA × {A, B} × {UR5e, iiwa, Franka}
+× {official, pose}. The UR5e column shows how much the fine-tune forgets its original arm; the iiwa column
+shows whether what it learned on the Franka carries to an arm it has still never seen. The scripted
+expert also runs through B on every arm.
+
+**Not tested locally** (no room on this PC's drives): the full data collection (only a one-episode run),
+loading the released weights inside `main_hjepa.py`, and the training itself. `FT_SMOKE=1 ./xemb.sh
+finetune` runs 20 training steps on Torch to check these before the full run.
+
+Not in this round: fine-tuning π0.5 on the Franka (the matching VLA comparison), and phase C.
+
+## 14. Replaced work
 
 The earlier plan trained H-JEPA and LeWM from scratch on iiwa pushing babbling (`bench/iiwa/`,
 `iiwa.sh`). It answered a different question (can each method learn a new robot from cheap data) and is

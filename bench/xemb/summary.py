@@ -17,7 +17,21 @@ from collections import defaultdict
 ARMS = ["ur5e", "iiwa14", "panda"]
 SETS = {"official": "Official Cube tasks (goal 20 steps ahead, 30 steps)", "pose": "Cube pose benchmark (100 steps)"}
 NAMES = {"oracle": "Scripted expert (true poses; reference)", "random": "Random actions (floor)",
-         "lewm": "LeWM (flat)", "hjepa_l3": "H-JEPA 3-level"}
+         "lewm": "LeWM (flat)", "hjepa_l3": "H-JEPA 3-level (released, UR5e only)",
+         "hjepa_l3_ft_panda": "H-JEPA 3-level, fine-tuned on the Franka"}
+LOWS = {"": "A: arm IK", "_selfmodel": "B: babbled body model"}
+
+
+def label(method):
+    """Row label: model and low-level layer (results named <model>[_selfmodel])."""
+    base, low = (method[:-len("_selfmodel")], "_selfmodel") if method.endswith("_selfmodel") else (method, "")
+    name = NAMES.get(base, f"π0.5 fine-tuned on Cube ({base[5:]})" if base.startswith("pi05_") else base)
+    return f"{name} | {LOWS[low]}"
+
+
+def order(methods):
+    known = [m for b in NAMES for m in (b, b + "_selfmodel") if m in methods]
+    return known + sorted(m for m in methods if m not in known)
 
 
 def per_task(d, n):
@@ -38,10 +52,11 @@ def main():
     p.add_argument("--bench", default=os.path.join("/scratch", os.environ.get("USER", ""), "hjepa_work", "bench"))
     p.add_argument("--out", default=None)
     a = p.parse_args()
-    lines = ["# Frozen Cube planners on other arms: success rate (%)", "",
+    lines = ["# Cube planners on other arms: success rate (%)", "",
              "Main number: tasks every arm can reach (the same tasks for all three); in brackets: all tasks that "
-             "arm can reach. Mean over seeds. Low-level layer: scenario A (OGBench's controller with each arm's "
-             "own IK). See docs/cross_embodiment.md.", ""]
+             "arm can reach. Mean over seeds. Low-level layer: A = OGBench's controller with the arm's own IK; "
+             "B = the same controller through the body model the arm fitted from its own motor babbling. "
+             "See docs/cross_embodiment.md.", ""]
     for key, title in SETS.items():
         sources, sets = {}, {}
         for arm in ARMS:
@@ -62,10 +77,9 @@ def main():
                     runs[re.sub(r"_s\d+$", "", name)][arm].append(s)
         lines += [f"## {title}", "", f"Tasks every arm can do: {len(common)}; per arm: " +
                   ", ".join(f"{arm} {len(src)}" for arm, src in sources.items()), "",
-                  "| Method | " + " | ".join(ARMS) + " |", "|---|" + "---|" * len(ARMS)]
-        order = list(NAMES) + sorted(m for m in runs if m not in NAMES)
-        for method in [m for m in order if m in runs]:
-            row = [NAMES.get(method, f"π0.5 fine-tuned on Cube ({method[5:]})" if method.startswith("pi05_") else method)]
+                  "| Method | Low level | " + " | ".join(ARMS) + " |", "|---|---|" + "---|" * len(ARMS)]
+        for method in order(runs):
+            row = [label(method)]
             for arm in ARMS:
                 rs = runs[method].get(arm)
                 if not rs:

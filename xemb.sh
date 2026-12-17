@@ -11,9 +11,17 @@
 #   ./xemb.sh pi05 [arm] [exp] # GPU job per arm: π0.5 (exp default small) on both sets
 #   ./xemb.sh all [exp]        # setup -> tasks -> refs, and jepa + pi05 per arm after tasks
 #   ./xemb.sh shift            # CPU job (~1 h): latent-shift check -> logs/xemb/latent_shift.md
+#
+# Fine-tune and body-model comparison (docs/cross_embodiment.md, round 2):
+#   ./xemb.sh ftdata           # CPU job: OGBench scripted expert recorded on the Franka (2,000 episodes)
+#   ./xemb.sh finetune         # GPU job: released H-JEPA 3-level fine-tuned on it (FT_SMOKE=1: 20 steps)
+#   ./xemb.sh selfmodel        # CPU job: each arm fits a body model from motor babbling; expert through it
+#   ./xemb.sh round2           # all of the above, then one GPU eval job per arm: released and fine-tuned
+#                              # H-JEPA, through the arm IK (A) and the babbled body model (B)
 #   ./xemb.sh summary          # cross-arm table -> logs/xemb/summary.md (also written after every job)
 #
-# Overrides: SEEDS="42" (e.g. "42 43 44")  MODELS="lewm hjepa_l3"  VIDEOS=4  TIME=hh:mm:ss  AFTER=<job id>
+# Overrides: SEEDS="42" (e.g. "42 43 44")  MODELS="lewm hjepa_l3"  LOW="known" (or "selfmodel", or both)
+#            VIDEOS=4  TIME=hh:mm:ss  AFTER=<job id>  EPISODES=2000  DATA_CPUS=32
 # Only jobs that run a model hold a GPU; the rest simulate and draw on the CPU (Torch cancels idle GPUs).
 
 set -euo pipefail
@@ -29,14 +37,20 @@ submit() {  # after-job-ids(colon-separated or empty) time [sbatch options...] -
   local id; id=$("${SUBMIT[@]}" "${dep[@]}" --time="${TIME:-$time}" "$@")
   echo "${id%%;*}"
 }
-jepa() {  # after arm
-  local after=$1 arm=$2 s n
-  n=$(wc -w <<< "$MODELS")
+jepa() {  # after arm [models] [low-level layers]
+  local after=$1 arm=$2 models=${3:-$MODELS} low=${4:-${LOW:-known}} s n
+  n=$(( $(wc -w <<< "$models") * $(wc -w <<< "$low") ))
   for s in ${SEEDS:-42}; do
-    echo "  jepa $arm seed $s: job $(submit "$after" "$(printf '%02d:00:00' $(( 2 * n + 1 )))" --gres=gpu:1 \
-      --cpus-per-task=10 --mem=64GB --export="$EXPORT" bench/xemb.slurm jepa "$arm" "$s" $MODELS)"
+    echo "  jepa $arm seed $s ($models; $low): job $(submit "$after" "$(printf '%02d:00:00' $(( 2 * n + 1 )))" \
+      --gres=gpu:1 --cpus-per-task=10 --mem=64GB --export="$EXPORT,LOW=$low" bench/xemb.slurm jepa "$arm" "$s" $models)"
   done
 }
+ftdata() { submit "$1" 05:00:00 --cpus-per-task="${DATA_CPUS:-32}" --mem=48GB --export="$EXPORT" bench/xemb.slurm ftdata; }
+finetune() {
+  if [ "${FT_SMOKE:-0}" = 1 ]; then submit "$1" 00:30:00 --gres=gpu:1 --cpus-per-task=8 --mem=48GB bench/xemb.slurm finetune 42
+  else submit "$1" 08:00:00 --gres=gpu:1 --cpus-per-task=16 --mem=64GB bench/xemb.slurm finetune 42; fi
+}
+selfmodel() { submit "$1" 03:00:00 --cpus-per-task=12 --export="$EXPORT" bench/xemb.slurm selfmodel; }
 pi05() {  # after arm exp
   local after=$1 arm=$2 exp=$3
   echo "  pi05 $arm ($exp): job $(submit "$after" 04:00:00 --gres=gpu:1 \
@@ -56,6 +70,15 @@ case "${1:-}" in
     for arm in $ARMS_ALL; do jepa "$T" "$arm"; pi05 "$T" "$arm" "${2:-small}"; done
     echo "Tables: ./xemb.sh summary (also written to logs/xemb/ after every job)" ;;
   shift) echo "shift: job $(submit "${AFTER:-}" 02:00:00 --cpus-per-task=8 --mem=32GB bench/xemb.slurm shift)" ;;
+  ftdata) echo "ftdata: job $(ftdata "${AFTER:-}")" ;;
+  finetune) echo "finetune: job $(finetune "${AFTER:-}")" ;;
+  selfmodel) echo "selfmodel: job $(selfmodel "${AFTER:-}")" ;;
+  round2)
+    D=$(ftdata "${AFTER:-}"); echo "ftdata: job $D"
+    F=$(finetune "$D"); echo "finetune: job $F"
+    M=$(selfmodel "${AFTER:-}"); echo "selfmodel: job $M"
+    for arm in $ARMS_ALL; do jepa "$F:$M" "$arm" "hjepa_l3 hjepa_l3_ft_panda" "known selfmodel"; done
+    echo "Tables: ./xemb.sh summary" ;;
   summary) python3 bench/xemb/summary.py --out logs/xemb/summary.md ;;
-  *) echo "Usage: ./xemb.sh setup | tasks | refs | jepa [arm] | pi05 [arm] [exp] | all [exp] | shift | summary   (see the header)" >&2; exit 1 ;;
+  *) echo "Usage: ./xemb.sh setup | tasks | refs | jepa [arm] | pi05 [arm] [exp] | all [exp] | shift | ftdata | finetune | selfmodel | round2 | summary   (see the header)" >&2; exit 1 ;;
 esac

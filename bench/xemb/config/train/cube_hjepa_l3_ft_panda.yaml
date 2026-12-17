@@ -1,0 +1,26 @@
+# H-JEPA 3-level, fine-tuned on the Franka Panda (docs/cross_embodiment.md, fine-tune).
+# Starts from the released UR5e Cube weights (bench/xemb/finetune.py loads them) and trains on OGBench's
+# scripted Cube expert recorded through the Franka (bench/xemb/collect.py). Everything else is the authors'
+# cube_hjepa_l3 setup. Copied into their config/train/ by bench/xemb.slurm.
+defaults:
+- cube_hjepa_l3
+- _self_
+output_model_name: cube_hjepa_l3_ft_panda
+data:
+  dataset:
+    name: xemb_cube_panda_train
+    val_name: xemb_cube_panda_val
+    keys_to_merge:  # the Franka's state vector has 7 joints (30 numbers; the UR5e's has 28)
+      arm_joint_pos: {key: observation, start: 0, end: 7}
+      arm_joint_vel: {key: observation, start: 7, end: 14}
+      effector_pos: {key: observation, start: 14, end: 17}
+      effector_yaw: {key: observation, start: 17, end: 19}
+      gripper: {key: observation, start: 19, end: 21}
+      block_pos: {key: observation, start: 21, end: 24}
+      block_ori: {key: observation, start: 24, end: 30}
+trainer:
+  max_epochs: 4  # 2,000 episodes x 4 passes, from weights already trained 8 passes over 9,800 UR5e episodes
+planning_eval:
+  enabled: false  # evaluated afterwards by ./xemb.sh jepa, on every arm
+final_probing_decoding_eval:
+  enabled: false

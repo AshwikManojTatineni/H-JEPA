@@ -29,14 +29,15 @@ import time
 import numpy as np
 
 
-def make_env(arm=None):
-    """The authors' Cube env; with arm (ur5e, iiwa14, panda) the arm-swapped one from bench/xemb."""
+def make_env(arm=None, low_level="known"):
+    """The authors' Cube env; with arm (ur5e, iiwa14, panda) the arm-swapped one from bench/xemb, whose
+    low-level layer is the arm's own IK (known) or its babbled body model (selfmodel)."""
     import gymnasium as gym
     import stable_worldmodel  # noqa: F401  (registers swm/OGBCube-v0)
     env_id = "swm/OGBCube-v0"
     if arm:
         import bench.xemb.env  # noqa: F401  (registers swm/XembCube-*)
-        env_id = f"swm/XembCube-{arm}-v0"
+        env_id = f"swm/XembCube-{arm}{'-selfmodel' if low_level == 'selfmodel' else ''}-v0"
     return gym.make(env_id, env_type="single", ob_type="states", multiview=False,
                     width=224, height=224, visualize_info=False, terminate_at_goal=False,
                     max_episode_steps=100_000)
@@ -119,6 +120,8 @@ def main():
     p.add_argument("--tasks", required=True)
     p.add_argument("--arm", choices=["ur5e", "iiwa14", "panda"], default=None,
                    help="arm-swapped scene (bench/xemb); default: the authors' env unchanged")
+    p.add_argument("--low_level", choices=["known", "selfmodel"], default="known",
+                   help="with --arm: the arm's own IK (scenario A) or its babbled body model (B)")
     p.add_argument("--policy", default="oracle")
     p.add_argument("--policy_kwargs", default="{}", help="JSON passed to the policy constructor")
     p.add_argument("--out", required=True)
@@ -131,7 +134,7 @@ def main():
     payload = torch.load(a.tasks, map_location="cpu", weights_only=False)
     tasks, metas = payload["data"], payload["task_info"]["tasks"]
     n = len(tasks) if a.limit is None else min(a.limit, len(tasks))
-    env = make_env(a.arm)
+    env = make_env(a.arm, a.low_level)
     env.reset(seed=0)
     u = env.unwrapped
     policy = load_policy(a.policy)(env, **json.loads(a.policy_kwargs or "{}"))
@@ -181,7 +184,7 @@ def main():
                             frames, goal_img)
 
     recs = [json.loads(line) for line in open(ep_path)]
-    summary = {"arm": a.arm or "ur5e (authors' env)", "policy": a.policy, "budget": a.budget, "n": len(recs),
+    summary = {"arm": a.arm or "ur5e (authors' env)", "low_level": a.low_level, "policy": a.policy, "budget": a.budget, "n": len(recs),
                "success_rate": 100 * float(np.mean([r["success"] for r in recs]))}
     for band in sorted({r["band"] for r in recs}):
         rb = [r for r in recs if r["band"] == band]

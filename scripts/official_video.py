@@ -13,6 +13,7 @@ eval_video_* folder next to the checkpoint, never to the eval_<planner> folders 
 """
 import argparse
 import os
+import re
 import runpy
 import shutil
 import sys
@@ -33,7 +34,7 @@ p.add_argument("overrides", nargs="*", help="extra eval.py overrides, e.g. load_
 a = p.parse_args()
 a.fps = a.fps or (5 if a.env == "cube" else 10)
 
-plan = "flat" if a.model == "lewm" else "l" + a.model.rsplit("_l", 1)[1]
+plan = "flat" if a.model == "lewm" else "l" + re.search(r"_l(\d+)", a.model).group(1)  # hjepa_l3(_ft_panda)
 run = os.path.join(os.environ["HJEPA_HOME"], "ckpts", a.env, f"{a.env}_{a.model}", f"seed{a.seed}")
 ckpt = os.path.join(run, f"{a.env}_{a.model}_object.ckpt")
 tag = f"_{a.tag}" if a.tag else ""
