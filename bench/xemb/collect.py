@@ -16,6 +16,10 @@ uint8 (Blosc zstd) from the `front_pixels` camera, action (5, taken after the fr
 env's state vector: 30 numbers for a 7-joint arm), proprio (gripper x, y, z, yaw, opening),
 proprio_gripper_vel, qpos, qvel, privileged_block_0_{pos,quat,yaw}, step_idx. A report
 (<name>_report.json) gives how often the cube was lifted and moved and how often a joint hit its limit.
+
+Resumable: each episode is first saved as its own compressed file under .<name>_<split>_episodes/; a run
+that stops (time limit) keeps those, and the next run records only the missing ones before writing the
+h5 and deleting the episode files.
 """
 import argparse
 import json
@@ -82,18 +86,37 @@ def expert_episode(seed, steps=T_DEFAULT, noise=0.1):
     return out
 
 
+def ep_path(ep_dir, i):
+    return os.path.join(ep_dir, f"{i:05d}.npz")
+
+
 def to_file(job):
-    """Worker entry: one episode saved next to the output (no 30 MB episodes through pipes)."""
-    seed, tmp_dir, steps, noise = job
-    path = os.path.join(tmp_dir, f"{seed}.npz")
-    np.savez(path, **expert_episode(seed, steps, noise))
-    return path
+    """Worker entry: one episode saved as its own compressed file (written under a temporary name and
+    renamed, so a file that exists is complete). Episodes already on disk are skipped, so a run that
+    hits its time limit resumes where it stopped."""
+    i, seed, ep_dir, steps, noise = job
+    path = ep_path(ep_dir, i)
+    if not os.path.exists(path):
+        tmp = path[:-4] + f".part{os.getpid()}.npz"
+        np.savez_compressed(tmp, **expert_episode(seed, steps, noise))
+        os.replace(tmp, path)
+    return i
 
 
-def produce(pool, jobs, block):
-    """Episode files in order, at most `block` ahead of the writer."""
-    for i in range(0, len(jobs), block):
-        yield from pool.imap(to_file, jobs[i:i + block], chunksize=1)
+def record(pool, seeds, ep_dir, steps, noise, label):
+    """Record every missing episode of a split, printing progress and a time estimate."""
+    os.makedirs(ep_dir, exist_ok=True)
+    for f in os.listdir(ep_dir):  # leftovers of an interrupted write
+        if ".part" in f:
+            os.remove(os.path.join(ep_dir, f))
+    todo = [(i, int(s), ep_dir, steps, noise) for i, s in enumerate(seeds) if not os.path.exists(ep_path(ep_dir, i))]
+    done0, t0 = len(seeds) - len(todo), time.time()
+    print(f"{label}: {done0}/{len(seeds)} episodes already recorded, {len(todo)} to go", flush=True)
+    for k, _ in enumerate(pool.imap_unordered(to_file, todo, chunksize=1), start=1):
+        if k % 50 == 0 or k == len(todo):
+            rate = k / (time.time() - t0)
+            print(f"  {label}: {done0 + k}/{len(seeds)} episodes, {60 * rate:.1f}/min, "
+                  f"about {(len(todo) - k) / rate / 60:.0f} min left", flush=True)
 
 
 def write_h5(path, files, n, steps):
@@ -105,7 +128,6 @@ def write_h5(path, files, n, steps):
         for i, fp in enumerate(files):
             with np.load(fp) as z:
                 ep = {k: z[k] for k in z.files}
-            os.remove(fp)
             st["frames_joint_near_limit"] += int(ep.pop("_at_limit"))
             if not ds:
                 for k, v in ep.items():
@@ -154,11 +176,13 @@ def main():
             if os.path.exists(path):
                 print(f"{split}: {path} exists, kept", flush=True)
                 continue
-            tmp = os.path.join(a.out_dir, f".{a.name}_{split}_episodes")
-            os.makedirs(tmp, exist_ok=True)
-            it = produce(pool, [(int(x), tmp, a.steps, a.noise) for x in s], block=8 * a.workers)
-            report[split] = write_h5(path, it, len(s), a.steps)
-            os.rmdir(tmp)
+            ep_dir = os.path.join(a.out_dir, f".{a.name}_{split}_episodes")
+            record(pool, s, ep_dir, a.steps, a.noise, split)
+            files = [ep_path(ep_dir, i) for i in range(len(s))]
+            report[split] = write_h5(path, files, len(s), a.steps)
+            for fp in files:  # the h5 is complete (written as .tmp, then renamed): drop the episode files
+                os.remove(fp)
+            os.rmdir(ep_dir)
             print(f"{split}: {json.dumps(report[split])}  ({(time.time() - t0) / 60:.1f} min)", flush=True)
     report["minutes"] = (time.time() - t0) / 60
     with open(os.path.join(a.out_dir, f"{a.name}_report.json"), "w") as f:
