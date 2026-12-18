@@ -30,14 +30,18 @@ def create_from_released(cfg):
     if not INIT:
         raise SystemExit("XEMB_INIT_CKPT is not set: the path of the released *_object.ckpt to start from")
     src = torch.load(INIT, map_location="cpu", weights_only=False)
-    state = src.state_dict()
+    # latent_action_queue (levels 2+) is a running buffer of recent macro-actions, not a learned weight; its
+    # length is however full it was when saved. The new model keeps its own empty one, which refills.
+    buffers = [k for k in src.state_dict() if k.endswith("latent_action_queue")]
+    state = {k: v for k, v in src.state_dict().items() if k not in buffers}
     own = model.state_dict()
     shape_mismatch = [k for k in state if k in own and own[k].shape != state[k].shape]
     if shape_mismatch:
         raise SystemExit(f"released weights do not fit this config: {shape_mismatch[:5]}")
     missing, unexpected = model.load_state_dict(state, strict=False)
-    print(f"[finetune] loaded {len(state) - len(unexpected)} tensors from {INIT}; "
-          f"missing {len(missing)}: {missing[:5]}; unexpected {len(unexpected)}: {unexpected[:5]}", flush=True)
+    missing = [k for k in missing if k not in buffers]
+    print(f"[finetune] loaded {len(state) - len(unexpected)} tensors from {INIT} (skipped running buffers: "
+          f"{buffers}); missing {len(missing)}: {missing[:5]}; unexpected {len(unexpected)}: {unexpected[:5]}", flush=True)
     if len(missing) > 0.05 * len(own):
         raise SystemExit("more than 5% of the model's tensors were not in the released checkpoint")
     return model, losses
