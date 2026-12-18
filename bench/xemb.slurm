@@ -161,7 +161,7 @@ finetune)
   nvidia-smi --query-gpu=name,memory.total --format=csv || true
   cp /workspace/run/bench/xemb/config/train/*.yaml $O/repo/h_jepa/config/train/
   extra=""
-  [ "$FT_SMOKE" = 1 ] && extra="trainer.max_epochs=1 +trainer.limit_train_batches=20 +trainer.limit_val_batches=2 subdir=xemb_smoke/ft_$FT_ARM num_workers=4"
+  [ "$FT_SMOKE" = 1 ] && extra="trainer.max_epochs=1 ++trainer.limit_train_batches=20 ++trainer.limit_val_batches=2 subdir=xemb_smoke/ft_$FT_ARM num_workers=4"
   XEMB_INIT_CKPT=$HJEPA_HOME/ckpts/cube/cube_hjepa_l3/seed$seed/cube_hjepa_l3_object.ckpt \
     python /workspace/run/bench/xemb/finetune.py --config-name cube_hjepa_l3_ft_$FT_ARM seed=$seed $extra || exit 1
   ls -la $HJEPA_HOME/ckpts/${extra:+xemb_smoke/ft_$FT_ARM}${extra:-cube/cube_hjepa_l3_ft_$FT_ARM/seed$seed} ;;
