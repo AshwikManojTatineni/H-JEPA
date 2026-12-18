@@ -7,20 +7,22 @@ Run from their h_jepa/ folder, with the fine-tune config copied into config/trai
 main_hjepa.py builds the model from the config and trains it from random weights. This wrapper changes
 one thing: right after the model is built, the released weights are loaded into it (all levels,
 encoders, predictors, action encoders), so training continues from the UR5e model instead of starting
-over. Everything else, including resuming after a time limit (from lightning_resume/last.ckpt, which
+over. It patches hjepa_utils.create_world_model, then runs main_hjepa.py as a script (as
+scripts/official_video.py runs eval.py), so Hydra finds config/train exactly as in a normal run. Everything else, including resuming after a time limit (from lightning_resume/last.ckpt, which
 then takes precedence over these weights), is their script unchanged.
 """
 import os
+import runpy
 import sys
 
 import torch
 
 sys.path.insert(0, os.getcwd())  # their h_jepa/ folder
 
-import main_hjepa  # noqa: E402
+import hjepa_utils  # noqa: E402  (main_hjepa.py takes create_world_model from here)
 
 INIT = os.environ.get("XEMB_INIT_CKPT")
-_build = main_hjepa.create_world_model
+_build = hjepa_utils.create_world_model
 
 
 def create_from_released(cfg):
@@ -41,7 +43,10 @@ def create_from_released(cfg):
     return model, losses
 
 
-main_hjepa.create_world_model = create_from_released
-
 if __name__ == "__main__":
-    main_hjepa.run()
+    # Patch where main_hjepa.py imports it from, then run main_hjepa.py as the script it is: Hydra finds
+    # config/train next to the script only when it runs as __main__ (imported, it looks for a package).
+    hjepa_utils.create_world_model = create_from_released
+    script = os.path.join(os.getcwd(), "main_hjepa.py")
+    sys.argv[0] = script
+    runpy.run_path(script, run_name="__main__")
