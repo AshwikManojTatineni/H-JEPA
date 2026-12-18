@@ -164,7 +164,9 @@ finetune)
   [ "$FT_SMOKE" = 1 ] && extra="trainer.max_epochs=1 ++trainer.limit_train_batches=20 ++trainer.limit_val_batches=2 subdir=xemb_smoke/ft_$FT_ARM num_workers=4"
   XEMB_INIT_CKPT=$HJEPA_HOME/ckpts/cube/cube_hjepa_l3/seed$seed/cube_hjepa_l3_object.ckpt \
     python /workspace/run/bench/xemb/finetune.py --config-name cube_hjepa_l3_ft_$FT_ARM seed=$seed $extra || exit 1
-  ls -la $HJEPA_HOME/ckpts/${extra:+xemb_smoke/ft_$FT_ARM}${extra:-cube/cube_hjepa_l3_ft_$FT_ARM/seed$seed} ;;
+  out=$HJEPA_HOME/ckpts/cube/cube_hjepa_l3_ft_$FT_ARM/seed$seed
+  [ "$FT_SMOKE" = 1 ] && out=$HJEPA_HOME/ckpts/xemb_smoke/ft_$FT_ARM
+  ls -la $out ;;
 selfmodel)
   # Each arm babbles and fits its own body model; then the scripted expert drives every arm through it.
   mkdir -p $B/selfmodel
