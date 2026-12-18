@@ -45,7 +45,7 @@ jepa() {  # after arm [models] [low-level layers]
       --gres=gpu:1 --cpus-per-task=10 --mem=64GB --export="$EXPORT,LOW=$low" bench/xemb.slurm jepa "$arm" "$s" $models)"
   done
 }
-ftdata() { submit "$1" 12:00:00 --cpus-per-task="${DATA_CPUS:-32}" --mem=48GB --export="$EXPORT" bench/xemb.slurm ftdata; }
+ftdata() { submit "$1" 12:00:00 --cpus-per-task="${DATA_CPUS:-32}" --mem=96GB --export="$EXPORT" bench/xemb.slurm ftdata; }
 finetune() {
   if [ "${FT_SMOKE:-0}" = 1 ]; then submit "$1" 00:30:00 --gres=gpu:1 --cpus-per-task=8 --mem=48GB bench/xemb.slurm finetune 42
   else submit "$1" 08:00:00 --gres=gpu:1 --cpus-per-task=16 --mem=64GB bench/xemb.slurm finetune 42; fi

@@ -103,20 +103,40 @@ def to_file(job):
     return i
 
 
-def record(pool, seeds, ep_dir, steps, noise, label):
-    """Record every missing episode of a split, printing progress and a time estimate."""
+def record(arm, workers, seeds, ep_dir, steps, noise, label, attempts=5):
+    """Record every missing episode of a split, printing progress and a time estimate.
+
+    A worker that dies (for example killed for memory) breaks the process pool; instead of waiting forever
+    for its episode, the pool is rebuilt with fewer workers and only the still-missing episodes are retried.
+    """
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from concurrent.futures.process import BrokenProcessPool
     os.makedirs(ep_dir, exist_ok=True)
-    for f in os.listdir(ep_dir):  # leftovers of an interrupted write
-        if ".part" in f:
-            os.remove(os.path.join(ep_dir, f))
-    todo = [(i, int(s), ep_dir, steps, noise) for i, s in enumerate(seeds) if not os.path.exists(ep_path(ep_dir, i))]
-    done0, t0 = len(seeds) - len(todo), time.time()
-    print(f"{label}: {done0}/{len(seeds)} episodes already recorded, {len(todo)} to go", flush=True)
-    for k, _ in enumerate(pool.imap_unordered(to_file, todo, chunksize=1), start=1):
-        if k % 50 == 0 or k == len(todo):
-            rate = k / (time.time() - t0)
-            print(f"  {label}: {done0 + k}/{len(seeds)} episodes, {60 * rate:.1f}/min, "
-                  f"about {(len(todo) - k) / rate / 60:.0f} min left", flush=True)
+    for attempt in range(attempts):
+        for f in os.listdir(ep_dir):  # leftovers of an interrupted write
+            if ".part" in f:
+                os.remove(os.path.join(ep_dir, f))
+        todo = [(i, int(s), ep_dir, steps, noise) for i, s in enumerate(seeds) if not os.path.exists(ep_path(ep_dir, i))]
+        done0, t0 = len(seeds) - len(todo), time.time()
+        print(f"{label}: {done0}/{len(seeds)} episodes already recorded, {len(todo)} to go ({workers} workers)", flush=True)
+        if not todo:
+            return
+        try:
+            with ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=_init_worker,
+                                     initargs=(arm,)) as ex:
+                futures = [ex.submit(to_file, job) for job in todo]
+                for k, fut in enumerate(as_completed(futures), start=1):
+                    fut.result()
+                    if k % 50 == 0 or k == len(todo):
+                        rate = k / (time.time() - t0)
+                        print(f"  {label}: {done0 + k}/{len(seeds)} episodes, {60 * rate:.1f}/min, "
+                              f"about {(len(todo) - k) / rate / 60:.0f} min left", flush=True)
+            return
+        except BrokenProcessPool:
+            workers = max(1, (workers * 3) // 4)
+            print(f"  {label}: a worker process died (often: out of memory); retrying the missing episodes "
+                  f"with {workers} workers", flush=True)
+    raise SystemExit(f"{label}: workers kept dying; rerun with fewer --workers or more memory")
 
 
 def write_h5(path, files, n, steps):
@@ -168,22 +188,21 @@ def main():
     os.makedirs(a.out_dir, exist_ok=True)
     t0, report = time.time(), {"args": vars(a)}
     seeds = np.random.default_rng(a.seed).integers(0, 2 ** 31 - 1, a.episodes + a.val)
-    with mp.get_context("spawn").Pool(a.workers, initializer=_init_worker, initargs=(a.arm,)) as pool:
-        for split, s in (("train", seeds[:a.episodes]), ("val", seeds[a.episodes:])):
-            if len(s) == 0:
-                continue
-            path = os.path.join(a.out_dir, f"{a.name}_{split}.h5")
-            if os.path.exists(path):
-                print(f"{split}: {path} exists, kept", flush=True)
-                continue
-            ep_dir = os.path.join(a.out_dir, f".{a.name}_{split}_episodes")
-            record(pool, s, ep_dir, a.steps, a.noise, split)
-            files = [ep_path(ep_dir, i) for i in range(len(s))]
-            report[split] = write_h5(path, files, len(s), a.steps)
-            for fp in files:  # the h5 is complete (written as .tmp, then renamed): drop the episode files
-                os.remove(fp)
-            os.rmdir(ep_dir)
-            print(f"{split}: {json.dumps(report[split])}  ({(time.time() - t0) / 60:.1f} min)", flush=True)
+    for split, s in (("train", seeds[:a.episodes]), ("val", seeds[a.episodes:])):
+        if len(s) == 0:
+            continue
+        path = os.path.join(a.out_dir, f"{a.name}_{split}.h5")
+        if os.path.exists(path):
+            print(f"{split}: {path} exists, kept", flush=True)
+            continue
+        ep_dir = os.path.join(a.out_dir, f".{a.name}_{split}_episodes")
+        record(a.arm, a.workers, s, ep_dir, a.steps, a.noise, split)
+        files = [ep_path(ep_dir, i) for i in range(len(s))]
+        report[split] = write_h5(path, files, len(s), a.steps)
+        for fp in files:  # the h5 is complete (written as .tmp, then renamed): drop the episode files
+            os.remove(fp)
+        os.rmdir(ep_dir)
+        print(f"{split}: {json.dumps(report[split])}  ({(time.time() - t0) / 60:.1f} min)", flush=True)
     report["minutes"] = (time.time() - t0) / 60
     with open(os.path.join(a.out_dir, f"{a.name}_report.json"), "w") as f:
         json.dump(report, f, indent=1)
