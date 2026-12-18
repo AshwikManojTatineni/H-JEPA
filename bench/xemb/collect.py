@@ -24,6 +24,7 @@ h5 and deleting the episode files.
 import argparse
 import json
 import multiprocessing as mp
+import shutil
 import os
 import sys
 import time
@@ -199,9 +200,9 @@ def main():
         record(a.arm, a.workers, s, ep_dir, a.steps, a.noise, split)
         files = [ep_path(ep_dir, i) for i in range(len(s))]
         report[split] = write_h5(path, files, len(s), a.steps)
-        for fp in files:  # the h5 is complete (written as .tmp, then renamed): drop the episode files
-            os.remove(fp)
-        os.rmdir(ep_dir)
+        # The h5 is complete (written as .tmp, then renamed): drop the episode folder, including anything
+        # an earlier, still-running or killed run left in it.
+        shutil.rmtree(ep_dir, ignore_errors=True)
         print(f"{split}: {json.dumps(report[split])}  ({(time.time() - t0) / 60:.1f} min)", flush=True)
     report["minutes"] = (time.time() - t0) / 60
     with open(os.path.join(a.out_dir, f"{a.name}_report.json"), "w") as f:
