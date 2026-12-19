@@ -58,6 +58,12 @@ The benchmark needs the authors' environment and the Cube checkpoints from
 | `./bench.sh jepa` | LeWM and H-JEPA 3-level, seeds 42/43/44, plus 4 videos per model for seed 42 | 3 GPU jobs | ~2–6 h each |
 | `./bench.sh summary` | table per method and band, written to `logs/bench/summary.md` | login node | seconds |
 
+**GPU use.** Torch cancels GPU jobs whose utilization stays low (below 50% on A100 / L40S, 60% on H100 /
+H200). Every GPU job here runs `bench/gpu_guard.sh`: it logs GPU use every 30 s to `logs/gpu_<job>.csv`
+(`logs/xemb/gpu_<job>.csv` for `xemb` jobs) and stops the job if the 30-minute average falls 5 points
+above that line or lower, so nothing holds an idle GPU; the jobs save their progress and continue when
+resubmitted. Evaluation jobs split their tasks into shards and run several at once to stay above it.
+
 Jobs that only simulate and draw frames (task generation, scripted expert, random actions) run
 without a GPU: `bench/cpu_gl.sh` installs Mesa's software OpenGL once into
 `/scratch/$USER/hjepa_work/bench/mesa` (conda-forge `mesalib` below 25.1, which still has OSMesa) and

@@ -20,7 +20,9 @@
 #                              # H-JEPA, through the arm IK (A) and the babbled body model (B)
 #   ./xemb.sh summary          # cross-arm table -> logs/xemb/summary.md (also written after every job)
 #
-# Each jepa job runs PAR=4 evaluations side by side on its GPU (one alone leaves it mostly idle).
+# GPU use: every GPU job runs a guard (bench/gpu_guard.sh) that stops it if its 30-min GPU average falls
+# under Torch's cancel line (+5 points), so no job holds an idle GPU; resubmitting continues the work.
+# Each jepa job splits every evaluation into SHARDS=4 task shards and runs PAR=8 of them at once.
 # Overrides: SEEDS="42" (e.g. "42 43 44")  MODELS="lewm hjepa_l3"  LOW="known" (or "selfmodel", or both)
 #            VIDEOS=4  TIME=hh:mm:ss  AFTER=<job id>  EPISODES=2000  DATA_CPUS=32
 # Only jobs that run a model hold a GPU; the rest simulate and draw on the CPU (Torch cancels idle GPUs).
@@ -43,7 +45,7 @@ jepa() {  # after arm [models] [low-level layers]
   n=$(( $(wc -w <<< "$models") * $(wc -w <<< "$low") ))
   for s in ${SEEDS:-42}; do
     echo "  jepa $arm seed $s ($models; $low): job $(submit "$after" "$(printf '%02d:00:00' $(( 2 * n + 1 )))" \
-      --gres=gpu:1 --cpus-per-task=10 --mem=64GB --export="$EXPORT,LOW=$low" bench/xemb.slurm jepa "$arm" "$s" $models)"
+      --gres=gpu:1 --cpus-per-task=16 --mem=64GB --export="$EXPORT,LOW=$low" bench/xemb.slurm jepa "$arm" "$s" $models)"
   done
 }
 ftdata() { submit "$1" 12:00:00 --cpus-per-task="${DATA_CPUS:-32}" --mem=96GB --export="$EXPORT" bench/xemb.slurm ftdata; }

@@ -36,7 +36,9 @@ NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hjepa-vla-$SLURM_JOB_ID"
 mkdir -p "$NODE_TMP" "$WORK/openpi/userhome" "$WORK/data" "$WORK/bench/results" "${SLURM_SUBMIT_DIR}/logs/bench" \
   "${SLURM_SUBMIT_DIR}/logs/xemb"
 export APPTAINER_TMPDIR="$NODE_TMP"
-trap 'rm -rf "$NODE_TMP"' EXIT
+. "${SLURM_SUBMIT_DIR}/bench/gpu_guard.sh"  # stops the job if its 30-min GPU average stays under the cancel line
+gpu_guard_start "${SLURM_SUBMIT_DIR}/logs/gpu_${SLURM_JOB_ID}.csv"
+trap 'gpu_guard_stop; rm -rf "$NODE_TMP"' EXIT
 NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name,memory.total --format=csv
 
 # Paths inside the container must stay the same across jobs: each venv links to its interpreter there.

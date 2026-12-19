@@ -30,7 +30,9 @@ SIF_IMAGE="$WORK/pytorch_${HJEPA_IMAGE_TAG:-25.01-py3}.sif"
 NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hjepa-bench-$SLURM_JOB_ID"
 mkdir -p "$NODE_TMP" "$BENCH/results" "${SLURM_SUBMIT_DIR}/logs/bench"
 export APPTAINER_TMPDIR="$NODE_TMP"
-trap 'rm -rf "$NODE_TMP"' EXIT
+. "${SLURM_SUBMIT_DIR}/bench/gpu_guard.sh"  # stops the job if its 30-min GPU average stays under the cancel line
+gpu_guard_start "${SLURM_SUBMIT_DIR}/logs/gpu_${SLURM_JOB_ID}.csv"
+trap 'gpu_guard_stop; rm -rf "$NODE_TMP"' EXIT
 NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv"  # with a GPU MuJoCo renders through EGL; without, on the CPU
 
 apptainer exec $NV --containall \

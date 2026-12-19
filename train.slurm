@@ -45,7 +45,9 @@ nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 60 \
   > "${SLURM_SUBMIT_DIR}/logs/gpu_${SLURM_JOB_ID}.csv" 2>/dev/null &
 GPU_LOG=$!
-trap 'kill $GPU_LOG 2>/dev/null || true; rm -rf "$NODE_TMP"' EXIT
+. "${SLURM_SUBMIT_DIR}/bench/gpu_guard.sh"  # stops the job if its 30-min GPU average stays under the cancel line
+gpu_guard_start "${SLURM_SUBMIT_DIR}/logs/gpu_${SLURM_JOB_ID}.csv"
+trap 'kill $GPU_LOG 2>/dev/null || true; gpu_guard_stop; rm -rf "$NODE_TMP"' EXIT
 
 apptainer exec --nv --containall \
   -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" \

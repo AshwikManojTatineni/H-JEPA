@@ -44,7 +44,7 @@ NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name
 apptainer exec $NV --containall \
   --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env COMMIT="$MENAGERIE_COMMIT" \
   --env VIDEOS="${VIDEOS:-4}" --env SCENES="${SCENES:-300}" --env PERTURBED="${PERTURBED:-100}" --env CPUS="${SLURM_CPUS_PER_TASK:-8}" --env ARMS="${ARMS:-ur5e iiwa14 panda}" \
-  --env LOW="${LOW:-known}" --env PAR="${PAR:-4}" --env FT_ARM="${FT_ARM:-panda}" --env EPISODES="${EPISODES:-2000}" --env FT_SMOKE="${FT_SMOKE:-0}" \
+  --env LOW="${LOW:-known}" --env PAR="${PAR:-8}" --env SHARDS="${SHARDS:-4}" --env JOB="${SLURM_JOB_ID}" --env FT_ARM="${FT_ARM:-panda}" --env EPISODES="${EPISODES:-2000}" --env FT_SMOKE="${FT_SMOKE:-0}" \
   -B "$OFF:/workspace/official:rw" -B "$BENCH:/workspace/bench:rw" \
   -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" -B "$NODE_TMP:/tmp:rw" \
   "$SIF_IMAGE" bash -c '
@@ -53,6 +53,9 @@ O=/workspace/official B=/workspace/bench L=/workspace/run/logs/xemb
 export PATH=$O/venv/bin:$PATH HOME=$O/userhome HJEPA_HOME=$O/home HF_HUB_OFFLINE=1 WANDB_MODE=disabled
 export PYTHONPATH=$O/repo:/workspace/run XEMB_MENAGERIE=$B/menagerie XEMB_SELFMODEL_DIR=$B/selfmodel
 if nvidia-smi -L >/dev/null 2>&1; then export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl; else . /workspace/run/bench/cpu_gl.sh; fi
+. /workspace/run/bench/gpu_guard.sh
+gpu_guard_start $L/gpu_$JOB.csv  # GPU jobs only; stops the job if its 30-min GPU average stays under the cancel line
+trap "gpu_guard_stop; gpu_guard_report $L/gpu_$JOB.csv" EXIT
 python -c "import imageio_ffmpeg" 2>/dev/null || \
   UV_CACHE_DIR=$O/uv-cache $O/tools/bin/uv pip install -q --python $O/venv/bin/python imageio-ffmpeg || true
 cd $O/repo/h_jepa
@@ -116,45 +119,66 @@ refs)
   done
   tables; exit $failed ;;
 jepa)
-  # Every (low level, task set, model) evaluation is independent; PAR of them run side by side on the one
-  # GPU (each alone leaves it mostly idle while the CPU steps the simulator: Torch cancels such jobs).
+  # Keeps the GPU busy: every (low level, task set, model) evaluation is split into SHARDS task shards and
+  # PAR shard evaluations run side by side (one alone leaves the GPU mostly idle while the CPU steps the
+  # simulator). Shards that finished are kept, so a rerun continues. The GPU guard stops the job if its
+  # 30-min GPU average still falls under the cancel threshold.
   arm=${1:?arm}; seed=${2:?seed}; shift 2
-  nvidia-smi --query-gpu=name,memory.total --format=csv || true
-  run_one() {  # low ts model; writes its own log; exit status = eval status
-    local low=$1 ts=$2 model=$3 SUF="" TAG="" plan ckpt out n bud
+  K=${SHARDS:-4}
+  for ts in xemb_official_$arm xemb_pose_$arm; do
+    [ -f $B/$ts.pt ] && python /workspace/run/bench/xemb/shard.py split $B/$ts.pt $K $B/shards >/dev/null
+  done
+  eval_shard() {  # low ts model i
+    local low=$1 ts=$2 model=$3 i=$4 SUF="" TAG="" plan ckpt out n bud task
     [ "$low" = selfmodel ] && SUF="-selfmodel" TAG="_selfmodel"
-    if [ "$model" = lewm ]; then plan=flat; elif [[ $model =~ _l([0-9]+) ]]; then plan=l${BASH_REMATCH[1]}; else echo "unknown model $model"; return 1; fi
+    if [ "$model" = lewm ]; then plan=flat; else [[ $model =~ _l([0-9]+) ]] && plan=l${BASH_REMATCH[1]}; fi
     ckpt=$HJEPA_HOME/ckpts/cube/cube_$model/seed$seed/cube_${model}_object.ckpt
-    [ -f "$ckpt" ] || { echo "== $model: no checkpoint at $ckpt"; return 1; }
-    out=$B/results/$ts/${model}${TAG}_s$seed; n=$(ntasks $ts); bud=$(budget $ts)
-    if [ ! -f "$out/metrics.yaml" ]; then
-      echo "== $model seed $seed on $arm ($low low level): $n tasks of $ts, budget $bud ($(date +%H:%M))"
-      python eval.py --config-name "cube_$plan" seed="$seed" policy="$ckpt" \
-        world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" load_eval_trajs_path=$B/$ts.pt \
-        eval.num_eval="$n" eval.eval_budget="$bud" eval.goal_offset_steps=1 output.dir="$out" || return 1
-    fi
-    if [ "$VIDEOS" -gt 0 ] && [ "$seed" = 42 ]; then
-      python /workspace/run/scripts/official_video.py --env cube --model "$model" --seed "$seed" --tasks "$VIDEOS" \
-        --tag "$ts$TAG" --out $L/videos world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" \
-        load_eval_trajs_path=$B/$ts.pt eval.eval_budget="$bud" eval.goal_offset_steps=1 || true
-    fi
+    out=$B/results/$ts/${model}${TAG}_s$seed/shards/$i; task=$B/shards/${ts}_${i}of$K.pt
+    n=$(python -c "import torch; print(len(torch.load(\"$task\", weights_only=False)[\"data\"]))"); bud=$(budget $ts)
+    echo "== $model seed $seed on $arm ($low): shard $i of $K, $n tasks of $ts, budget $bud ($(date +%H:%M))"
+    OMP_NUM_THREADS=2 python eval.py --config-name "cube_$plan" seed="$seed" policy="$ckpt" \
+      world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" load_eval_trajs_path=$task \
+      eval.num_eval="$n" eval.eval_budget="$bud" eval.goal_offset_steps=1 output.dir="$out"
   }
-  declare -A pid_of
+  video() {  # low ts model
+    local low=$1 ts=$2 model=$3 SUF="" TAG=""
+    [ "$low" = selfmodel ] && SUF="-selfmodel" TAG="_selfmodel"
+    python /workspace/run/scripts/official_video.py --env cube --model "$model" --seed "$seed" --tasks "$VIDEOS" \
+      --tag "$ts$TAG" --out $L/videos world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" \
+      load_eval_trajs_path=$B/$ts.pt eval.eval_budget="$(budget $ts)" eval.goal_offset_steps=1
+  }
+  pids=()
+  running() { local c=0 p; for p in "${pids[@]}"; do kill -0 $p 2>/dev/null && c=$((c + 1)); done; echo $c; }
+  queue() {  # command args...: start in the background once fewer than PAR are running (own log each)
+    while [ $(running) -ge ${PAR:-8} ]; do sleep 10; done
+    "$@" > $L/jepa_${arm}_s${seed}_$(IFS=_; echo "$*").log 2>&1 &
+    pids+=($!)
+  }
+  wait_all() { local p; for p in "${pids[@]}"; do wait $p; done; pids=(); }  # not the GPU guard
+  runs=()
   for low in $LOW; do for ts in xemb_official_$arm xemb_pose_$arm; do [ -f $B/$ts.pt ] || continue
     for model in ${*:-lewm hjepa_l3}; do
-      tag=${model}_${low}_${ts}
-      done_file=$B/results/$ts/${model}$([ "$low" = selfmodel ] && echo _selfmodel)_s$seed/metrics.yaml
-      [ -f "$done_file" ] && { echo "== $tag: done already (results and videos), skipped"; continue; }
-      while [ $(jobs -rp | wc -l) -ge ${PAR:-4} ]; do sleep 10; done
-      run_one $low $ts $model > $L/jepa_${arm}_s${seed}_$tag.log 2>&1 & pid_of[$tag]=$!
-      echo "== started $tag ($(date +%H:%M)), log logs/xemb/jepa_${arm}_s${seed}_$tag.log"
+      [ "$model" = lewm ] || [[ $model =~ _l[0-9]+ ]] || { echo "unknown model $model"; continue; }
+      ckpt=$HJEPA_HOME/ckpts/cube/cube_$model/seed$seed/cube_${model}_object.ckpt
+      [ -f "$ckpt" ] || { echo "== $model: no checkpoint at $ckpt, skipped"; continue; }
+      dir=$B/results/$ts/${model}$([ "$low" = selfmodel ] && echo _selfmodel)_s$seed
+      [ -f $dir/metrics.yaml ] && { echo "== $model $low $ts: done already, skipped"; continue; }
+      runs+=("$low $ts $model")
+      for i in $(seq 0 $((K - 1))); do
+        [ -f $dir/shards/$i/metrics.yaml ] || queue eval_shard $low $ts $model $i
+      done
     done
   done; done
+  wait_all
   failed=""
-  for tag in "${!pid_of[@]}"; do wait ${pid_of[$tag]} || failed="$failed $tag"; done
-  nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv || true
+  for r in "${runs[@]}"; do set -- $r
+    dir=$B/results/$2/${3}$([ "$1" = selfmodel ] && echo _selfmodel)_s$seed
+    python /workspace/run/bench/xemb/shard.py merge $dir $K || { failed="$failed ${3}/$1/$2"; continue; }
+    [ "$VIDEOS" -gt 0 ] && [ "$seed" = 42 ] && queue video $1 $2 $3
+  done
+  wait_all
   tables
-  [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; } ;;
+  [ -z "$failed" ] || { echo "FAILED (rerun to finish the missing shards):$failed" >&2; exit 1; } ;;
 shift)
   python /workspace/run/bench/xemb/latent_shift.py --ckpt_root $HJEPA_HOME/ckpts/cube \
     --scenes ${SCENES:-300} --perturbed ${PERTURBED:-100} \
