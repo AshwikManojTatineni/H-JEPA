@@ -20,6 +20,7 @@
 #                              # H-JEPA, through the arm IK (A) and the babbled body model (B)
 #   ./xemb.sh summary          # cross-arm table -> logs/xemb/summary.md (also written after every job)
 #
+# Each jepa job runs PAR=4 evaluations side by side on its GPU (one alone leaves it mostly idle).
 # Overrides: SEEDS="42" (e.g. "42 43 44")  MODELS="lewm hjepa_l3"  LOW="known" (or "selfmodel", or both)
 #            VIDEOS=4  TIME=hh:mm:ss  AFTER=<job id>  EPISODES=2000  DATA_CPUS=32
 # Only jobs that run a model hold a GPU; the rest simulate and draw on the CPU (Torch cancels idle GPUs).

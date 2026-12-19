@@ -44,7 +44,7 @@ NV=""; nvidia-smi -L >/dev/null 2>&1 && NV="--nv" && nvidia-smi --query-gpu=name
 apptainer exec $NV --containall \
   --env PYTHONUNBUFFERED=1 --env MODE="$MODE" --env ARGS="$*" --env COMMIT="$MENAGERIE_COMMIT" \
   --env VIDEOS="${VIDEOS:-4}" --env SCENES="${SCENES:-300}" --env PERTURBED="${PERTURBED:-100}" --env CPUS="${SLURM_CPUS_PER_TASK:-8}" --env ARMS="${ARMS:-ur5e iiwa14 panda}" \
-  --env LOW="${LOW:-known}" --env FT_ARM="${FT_ARM:-panda}" --env EPISODES="${EPISODES:-2000}" --env FT_SMOKE="${FT_SMOKE:-0}" \
+  --env LOW="${LOW:-known}" --env PAR="${PAR:-4}" --env FT_ARM="${FT_ARM:-panda}" --env EPISODES="${EPISODES:-2000}" --env FT_SMOKE="${FT_SMOKE:-0}" \
   -B "$OFF:/workspace/official:rw" -B "$BENCH:/workspace/bench:rw" \
   -B "${SLURM_SUBMIT_DIR}:/workspace/run:rw" -B "$NODE_TMP:/tmp:rw" \
   "$SIF_IMAGE" bash -c '
@@ -116,34 +116,43 @@ refs)
   done
   tables; exit $failed ;;
 jepa)
+  # Every (low level, task set, model) evaluation is independent; PAR of them run side by side on the one
+  # GPU (each alone leaves it mostly idle while the CPU steps the simulator: Torch cancels such jobs).
   arm=${1:?arm}; seed=${2:?seed}; shift 2
   nvidia-smi --query-gpu=name,memory.total --format=csv || true
-  failed=""
-  for low in $LOW; do  # known: the arm IK (A); selfmodel: its babbled body model (B)
-  SUF=""; TAG=""; [ "$low" = selfmodel ] && SUF="-selfmodel" TAG="_selfmodel"
-  for ts in xemb_official_$arm xemb_pose_$arm; do
-    [ -f $B/$ts.pt ] || continue
-    n=$(ntasks $ts); bud=$(budget $ts)
+  run_one() {  # low ts model; writes its own log; exit status = eval status
+    local low=$1 ts=$2 model=$3 SUF="" TAG="" plan ckpt out n bud
+    [ "$low" = selfmodel ] && SUF="-selfmodel" TAG="_selfmodel"
+    if [ "$model" = lewm ]; then plan=flat; elif [[ $model =~ _l([0-9]+) ]]; then plan=l${BASH_REMATCH[1]}; else echo "unknown model $model"; return 1; fi
+    ckpt=$HJEPA_HOME/ckpts/cube/cube_$model/seed$seed/cube_${model}_object.ckpt
+    [ -f "$ckpt" ] || { echo "== $model: no checkpoint at $ckpt"; return 1; }
+    out=$B/results/$ts/${model}${TAG}_s$seed; n=$(ntasks $ts); bud=$(budget $ts)
+    if [ ! -f "$out/metrics.yaml" ]; then
+      echo "== $model seed $seed on $arm ($low low level): $n tasks of $ts, budget $bud ($(date +%H:%M))"
+      python eval.py --config-name "cube_$plan" seed="$seed" policy="$ckpt" \
+        world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" load_eval_trajs_path=$B/$ts.pt \
+        eval.num_eval="$n" eval.eval_budget="$bud" eval.goal_offset_steps=1 output.dir="$out" || return 1
+    fi
+    if [ "$VIDEOS" -gt 0 ] && [ "$seed" = 42 ]; then
+      python /workspace/run/scripts/official_video.py --env cube --model "$model" --seed "$seed" --tasks "$VIDEOS" \
+        --tag "$ts$TAG" --out $L/videos world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" \
+        load_eval_trajs_path=$B/$ts.pt eval.eval_budget="$bud" eval.goal_offset_steps=1 || true
+    fi
+  }
+  declare -A pid_of
+  for low in $LOW; do for ts in xemb_official_$arm xemb_pose_$arm; do [ -f $B/$ts.pt ] || continue
     for model in ${*:-lewm hjepa_l3}; do
-      if [ "$model" = lewm ]; then plan=flat; elif [[ $model =~ _l([0-9]+) ]]; then plan=l${BASH_REMATCH[1]}; else echo "unknown model $model"; continue; fi
-      ckpt=$HJEPA_HOME/ckpts/cube/cube_$model/seed$seed/cube_${model}_object.ckpt
-      [ -f "$ckpt" ] || { echo "== $model: no checkpoint at $ckpt, skipped"; failed="$failed $model(missing)"; continue; }
-      out=$B/results/$ts/${model}${TAG}_s$seed
-      if [ -f "$out/metrics.yaml" ]; then echo "== $model seed $seed $ts: done already, skipped"; else
-        echo "== $model seed $seed on $arm ($low low level): $n tasks of $ts, budget $bud ($(date +%H:%M))"
-        python eval.py --config-name "cube_$plan" seed="$seed" policy="$ckpt" \
-          world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" load_eval_trajs_path=$B/$ts.pt \
-          eval.num_eval="$n" eval.eval_budget="$bud" eval.goal_offset_steps=1 output.dir="$out" \
-          || { failed="$failed $model/$ts"; continue; }
-      fi
-      if [ "$VIDEOS" -gt 0 ] && [ "$seed" = 42 ]; then
-        python /workspace/run/scripts/official_video.py --env cube --model "$model" --seed "$seed" --tasks "$VIDEOS" \
-          --tag "$ts$TAG" --out $L/videos world.env_name="bench.xemb.env:swm/XembCube-$arm$SUF-v0" \
-          load_eval_trajs_path=$B/$ts.pt eval.eval_budget="$bud" eval.goal_offset_steps=1 || true
-      fi
+      tag=${model}_${low}_${ts}
+      done_file=$B/results/$ts/${model}$([ "$low" = selfmodel ] && echo _selfmodel)_s$seed/metrics.yaml
+      [ -f "$done_file" ] && { echo "== $tag: done already (results and videos), skipped"; continue; }
+      while [ $(jobs -rp | wc -l) -ge ${PAR:-4} ]; do sleep 10; done
+      run_one $low $ts $model > $L/jepa_${arm}_s${seed}_$tag.log 2>&1 & pid_of[$tag]=$!
+      echo "== started $tag ($(date +%H:%M)), log logs/xemb/jepa_${arm}_s${seed}_$tag.log"
     done
-  done
-  done
+  done; done
+  failed=""
+  for tag in "${!pid_of[@]}"; do wait ${pid_of[$tag]} || failed="$failed $tag"; done
+  nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv || true
   tables
   [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; } ;;
 shift)
